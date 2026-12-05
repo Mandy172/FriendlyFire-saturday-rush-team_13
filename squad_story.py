@@ -36,6 +36,12 @@ DEFAULT_SQUAD = "Your squad"
 SQUAD_MAX = 24
 SLIDE_COUNT = 5
 NOT_BOOKED = "Not booked yet. The owner confirms."
+OWNER_CONFIRMED = "Confirmed by the owner"
+
+
+def booking_note(plan):
+    """The booking line on the story: owner-confirmed bookings say so, everything else is not booked yet."""
+    return OWNER_CONFIRMED if (plan or {}).get("status") == "confirmed_by_owner" else NOT_BOOKED
 
 
 # ---------- data ----------
@@ -70,7 +76,7 @@ def nice_date(iso):
     return f"{d:%A} {d.day} {d:%b %Y}"
 
 
-def build_plan(activity_ids, people, date=None, time=None, held=0, budget=None, data=None):
+def build_plan(activity_ids, people, date=None, time=None, held=0, budget=None, data=None, status=None):
     """Every number on the slides, computed here from resort.json. Unknown activity ids are dropped.
     Returns None if no known activity is left."""
     data = data or resort()
@@ -99,6 +105,7 @@ def build_plan(activity_ids, people, date=None, time=None, held=0, budget=None, 
         "under_budget": budget - total if budget and budget >= total else None,
         "over_budget": total - budget if budget and budget < total else None,
         "operator": data["operator"]["name"],
+        "status": status if status in ("confirmed_by_data", "confirmed_by_owner") else None,
     }
 
 
@@ -490,7 +497,7 @@ def _slide_ready(plan, font_dir):
     c.card((80, y + 80, W - 100, y + 400), fill=CREAM)
     c.paragraph(130, y + 130, plan["operator"], c.font("bold", 64), W - 300)
     c.card((80, y + 480, W - 100, y + 760), fill=YELLOW)
-    c.paragraph(130, y + 530, NOT_BOOKED, c.font("bold", 64), W - 300)
+    c.paragraph(130, y + 530, booking_note(plan), c.font("bold", 64), W - 300)
     c.pill((80, y + 860), "Made-up demo data", fill=INK, color=WHITE, size=40)
     return c
 
@@ -536,7 +543,7 @@ def share_text(plan, squad_name=DEFAULT_SQUAD, anthem=None):
         f"{plan['people']} {'friend' if plan['people'] == 1 else 'friends'}",
         f"{money(plan['per_person'])} per person, {money(plan['total'])} total",
         *([f"Squad anthem: {anthem['title']} by {anthem['artist']}"] if anthem else []),
-        NOT_BOOKED,
+        booking_note(plan),
         plan["operator"],
         "Made-up demo data",
         FOOTER,
@@ -770,7 +777,7 @@ def build_card(plan, squad_name=DEFAULT_SQUAD, meters=None, anthem=None, font_di
     song = f"{anthem['title']} · {anthem['artist']}"
     c.text((z(110), z(1650)), song, c.fit(song, "bold", z(52), z(W - 220)), fill=INK)
 
-    small = f"{NOT_BOOKED} · Made-up demo data"
+    small = f"{booking_note(plan)} · Made-up demo data"
     c.text((z(W // 2), z(1790)), small, c.fit(small, "medium", z(30), z(W - 120)), fill=CREAM, anchor="mm")
     c.text((z(W // 2), z(1860)), FOOTER, c.font("bold", z(32)), fill=YELLOW, anchor="mm")
 
@@ -1152,7 +1159,7 @@ def story_html(plan, squad_name=DEFAULT_SQUAD, mode="plain", punchline=None, met
                    f'{_e(money(plan["total"]))}</div></div>')
         + _rise(3, f'<div class="solid row"><div><div class="kicker red">Places held</div>'
                    f'<div class="h2" data-count="{plan["held"]}">{plan["held"]}</div></div>'
-                   f'<div class="mid" style="text-align:right">{_e(NOT_BOOKED)}</div></div>')
+                   f'<div class="mid" style="text-align:right">{_e(booking_note(plan))}</div></div>')
         + (_rise(4, budget_block) if budget_block else "")
         + '</div>'
     ), "ink")
