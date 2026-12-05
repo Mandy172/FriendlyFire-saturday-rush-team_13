@@ -85,6 +85,15 @@ def valid_phone(phone):
     return text if len(text) == 10 and text.isascii() and text.isdigit() else None
 
 
+def mask_phone(phone):
+    """Display only: '9876543210' -> '98XXXXX210' (first 2 and last 3 digits). Saved data is never masked.
+    Anything that is not a valid number is masked the same way on its own characters; empty stays empty."""
+    text = valid_phone(phone) or str(phone or "").strip()
+    if len(text) <= 5:
+        return "X" * len(text)
+    return text[:2] + "X" * (len(text) - 5) + text[-3:]
+
+
 def phone_error(phone):
     """Message telling the bot what to ask for, or None if the phone is valid."""
     if not str(phone or "").strip():
