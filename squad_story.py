@@ -4,16 +4,20 @@ Pillow. No AI calls, no images from the internet. Prices and totals come from da
 Optional photos: assets/photos/<activity_id>.jpg replaces the illustrated backdrop. It is re-encoded through Pillow
 (pixels only), so EXIF and GPS data never reach a slide.
 """
+import base64
+import hashlib
+import html as _html
 import io
 import json
 import random
 import re
+import sys
 import zipfile
 from datetime import date as _date
 from pathlib import Path
 from urllib.parse import quote
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 ROOT = Path(__file__).parent
 RESORT_PATH = ROOT / "data" / "resort.json"
@@ -138,10 +142,27 @@ def missing_fonts(font_dir=FONT_DIR):
     return [f for f in FONT_FILES.values() if not (Path(font_dir) / f).is_file()]
 
 
+_FONTS_LOGGED = set()
+
+
+def _log_missing_font(path):
+    """Tell the developer once per file, in the terminal, which font file to add."""
+    if str(path) not in _FONTS_LOGGED:
+        _FONTS_LOGGED.add(str(path))
+        try:
+            shown = Path(path).resolve().relative_to(ROOT)
+        except ValueError:
+            shown = path
+        print(f"[squad_story] Font file missing: {shown} (using Pillow's built-in font instead). "
+              f"Add {Path(path).name} to assets/fonts/.", file=sys.stderr, flush=True)
+
+
 def font(kind, size, font_dir=FONT_DIR):
+    path = Path(font_dir) / FONT_FILES[kind]
     try:
-        return ImageFont.truetype(str(Path(font_dir) / FONT_FILES[kind]), size)
+        return ImageFont.truetype(str(path), size)
     except (OSError, ValueError):
+        _log_missing_font(path)
         try:
             return ImageFont.load_default(size=size)  # scalable built-in font (Pillow 10.1+ with FreeType)
         except Exception:
@@ -504,8 +525,8 @@ def zip_slides(pngs):
 _PHONE_LIKE = re.compile(r"(?:\+?\d[\s\-().]*){7,}")
 
 
-def share_text(plan, squad_name=DEFAULT_SQUAD):
-    """Plain-text plan for WhatsApp. No phone numbers, no customer names."""
+def share_text(plan, squad_name=DEFAULT_SQUAD, anthem=None):
+    """Plain-text plan for WhatsApp and the share sheet. No phone numbers, no customer names."""
     squad = sanitize_squad_name(squad_name)
     when = nice_date(plan["date"])
     when = f" on {when}" + (f" at {plan['time']}" if plan["time"] else "") if when else ""
@@ -514,6 +535,7 @@ def share_text(plan, squad_name=DEFAULT_SQUAD):
         f"{' + '.join(plan['activity_names'])}{when}",
         f"{plan['people']} {'friend' if plan['people'] == 1 else 'friends'}",
         f"{money(plan['per_person'])} per person, {money(plan['total'])} total",
+        *([f"Squad anthem: {anthem['title']} by {anthem['artist']}"] if anthem else []),
         NOT_BOOKED,
         plan["operator"],
         "Made-up demo data",
@@ -555,3 +577,612 @@ def render_meme_card(situation, font_dir=FONT_DIR):
     c.text((50, 180), lines[1], f2)
     c.draw.rectangle((0, 0, w - 1, h - 1), outline=INK, width=2)
     return c.png()
+
+
+# =====================================================================================================================
+# Squad Story v2: seeded "for fun" meters, a squad anthem, one 1080x1920 Squad Card PNG and the on-screen HTML story.
+# =====================================================================================================================
+
+SONGS_PATH = ROOT / "data" / "songs.json"
+METER_NAMES = ("Hype", "Chaos", "Chill", "Squad Energy")
+METER_LABEL = "Vibe meter · for fun, not real data"
+METER_MIN, METER_MAX = 58, 97
+SHARE_URL = "https://friendlyfire.streamlit.app"  # the public demo link from the README
+SHARE_HINT = "Tap Share, then choose Instagram Story or Messages."
+INSTAGRAM_LINK = "instagram://story-camera"
+PAGE_COUNT = 6
+
+
+def story_seed(plan, squad_name):
+    """A stable number from the plan values and the squad name (same squad, same numbers on every rerun)."""
+    key = {k: plan.get(k) for k in ("activity_ids", "people", "date", "time", "held", "budget")}
+    key["squad"] = sanitize_squad_name(squad_name)
+    digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big")
+
+
+def hype_meters(plan, squad_name):
+    """Four playful meters, 58 to 97, skewed high. Seeded, so they never change for the same squad and plan.
+    Not measured: always shown with METER_LABEL."""
+    rng = random.Random(story_seed(plan, squad_name))
+    meters = {}
+    for name in METER_NAMES:
+        value = METER_MIN + (METER_MAX - METER_MIN) * rng.betavariate(2.6, 1.3)
+        meters[name] = min(max(round(value), METER_MIN), METER_MAX)
+    return meters
+
+
+# ---------- squad anthem ----------
+
+def songs():
+    return _load(SONGS_PATH)
+
+
+def anthem_bucket(plan, broke=False):
+    """broke_budget when the chat was about a tight budget, or the plan uses 80% or more of a stated budget;
+    otherwise the vibe category: water, thrill, calm or mixed."""
+    budget = plan.get("budget")
+    if broke or (budget and plan["total"] >= 0.8 * budget):
+        return "broke_budget"
+    return vibe_for(plan["activity_ids"])[1]
+
+
+def anthem_order(plan, squad_name, broke=False, song_data=None):
+    """The bucket's songs in a seeded order: the anthem is entry 0, each Shuffle moves one step on."""
+    bucket = anthem_bucket(plan, broke)
+    entries = [dict(e) for e in (song_data or songs())["buckets"][bucket]]
+    random.Random(story_seed(plan, squad_name) ^ 0xA17E).shuffle(entries)
+    return bucket, entries
+
+
+def pick_anthem(plan, squad_name, shuffle=0, broke=False, song_data=None):
+    """{"title", "artist", "bucket"}: always an entry of data/songs.json. shuffle=n is the n-th shuffle; two
+    consecutive shuffles never give the same song when the bucket has more than one."""
+    bucket, order = anthem_order(plan, squad_name, broke, song_data)
+    song = order[shuffle % len(order)]
+    return {"title": song["title"], "artist": song["artist"], "bucket": bucket}
+
+
+def _song_query(song):
+    return f"{song['title']} {song['artist']}"
+
+
+def spotify_search(song):
+    return "https://open.spotify.com/search/" + quote(_song_query(song), safe="")
+
+
+def ytmusic_search(song):
+    return "https://music.youtube.com/search?q=" + quote(_song_query(song), safe="")
+
+
+# ---------- the Squad Card PNG (drawn at 2x, downscaled with LANCZOS) ----------
+
+CARD_SCALE = 2
+
+
+def _gradient(size, top, bottom):
+    mask = Image.linear_gradient("L").resize(size)
+    return Image.composite(Image.new("RGB", size, bottom), Image.new("RGB", size, top), mask)
+
+
+def _glow(img, center, radius, color, alpha):
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    x, y = center
+    ImageDraw.Draw(layer).ellipse((x - radius, y - radius, x + radius, y + radius), fill=(*_rgb(color), alpha))
+    layer = layer.filter(ImageFilter.GaussianBlur(radius * 0.45))
+    return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
+
+
+def _rgb(hex_color):
+    h = hex_color.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _glass(img, box, radius, tint=(255, 255, 255, 34), border=(255, 255, 255, 120), width=4):
+    """Frosted card: the background under the box blurred, a light tint and a thin light border."""
+    x0, y0, x1, y1 = box
+    region = img.crop(box).filter(ImageFilter.GaussianBlur(36))
+    mask = Image.new("L", region.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, x1 - x0, y1 - y0), radius, fill=255)
+    img.paste(region, (x0, y0), mask)
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(layer).rounded_rectangle(box, radius, fill=tint, outline=border, width=width)
+    return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
+
+
+def _fade(img, y0, y1, color):
+    """Fade the image into a solid colour between y0 and y1 (and solid below)."""
+    w, h = img.size
+    mask = Image.new("L", (w, h), 0)
+    band = Image.linear_gradient("L").resize((w, max(y1 - y0, 1)))
+    mask.paste(band, (0, y0))
+    ImageDraw.Draw(mask).rectangle((0, y1, w, h), fill=255)
+    return Image.composite(Image.new("RGB", (w, h), color), img, mask)
+
+
+def build_card(plan, squad_name=DEFAULT_SQUAD, meters=None, anthem=None, font_dir=FONT_DIR):
+    """One shareable Squad Card: top pick, cost per person, hype meter, anthem line, footer. Drawn at 2160x3840
+    and downscaled to 1080x1920. Returns a Canvas (the final image plus every string drawn)."""
+    S = CARD_SCALE
+    squad = sanitize_squad_name(squad_name)
+    meters = meters or hype_meters(plan, squad)
+    anthem = anthem or pick_anthem(plan, squad)
+    big = (W * S, H * S)
+
+    def z(v):
+        return int(v * S)
+
+    c = Canvas(INK, size=big, font_dir=font_dir)
+    c.img = _gradient(big, "#2A1210", INK)
+    art = illustration(plan["main_id"], (W, 980))  # the illustration code is laid out for a 1080 px width
+    c.img.paste(art.resize((z(W), z(980)), Image.Resampling.LANCZOS), (0, 0))
+    c.img = _fade(c.img, z(560), z(980), "#2A1210")
+    c.img = _glow(c.img, (z(940), z(1350)), z(420), RED, 150)
+    c.img = _glow(c.img, (z(90), z(1760)), z(330), YELLOW, 90)
+
+    # cards (frosted), then all text on top
+    c.img = _glass(c.img, (z(60), z(820), z(W - 60), z(1250)), z(44))
+    c.img = _glass(c.img, (z(60), z(1290), z(W - 60), z(1530)), z(44))
+    c.img = _glass(c.img, (z(60), z(1570), z(W - 60), z(1740)), z(44), tint=(244, 179, 0, 235),
+                   border=(254, 244, 219, 160))
+    c.draw = ImageDraw.Draw(c.img)
+
+    c.pill((z(60), z(60)), "SQUAD STORY", fill=CREAM, size=z(28))
+    shadow = c.fit(squad, "bold", z(104), z(W - 140))
+    c.draw.text((z(66), z(668)), squad, font=shadow, fill=INK)  # soft drop shadow for the name
+    c.text((z(60), z(660)), squad, shadow, fill=CREAM)
+
+    c.text((z(110), z(870)), "YOUR #1 PICK", c.font("bold", z(32)), fill=YELLOW)
+    c.text((z(110), z(920)), plan["main_name"], c.fit(plan["main_name"], "bold", z(84), z(W - 220)), fill=CREAM)
+    c.text((z(110), z(1030)), money(plan["per_person"]), c.font("bold", z(130)), fill=YELLOW)
+    c.text((z(W - 110), z(1110)), "per person", c.font("medium", z(40)), fill=CREAM, anchor="rm")
+    who = f"{plan['people']} {'friend' if plan['people'] == 1 else 'friends'} · {money(plan['total'])} total"
+    when = nice_date(plan["date"])
+    line = who + (f" · {when}" if when else "")
+    c.text((z(110), z(1185)), line, c.fit(line, "medium", z(38), z(W - 220)), fill=CREAM)
+
+    hype = meters["Hype"]
+    c.text((z(110), z(1330)), "HYPE", c.font("bold", z(32)), fill=YELLOW)
+    c.text((z(W - 110), z(1310)), f"{hype}%", c.font("bold", z(76)), fill=CREAM, anchor="ra")
+    track = (z(110), z(1410), z(W - 110), z(1450))
+    c.draw.rounded_rectangle(track, z(20), fill="#5A3A34")
+    fill_to = track[0] + int((track[2] - track[0]) * hype / 100)
+    bar = _gradient((fill_to - track[0], track[3] - track[1]), YELLOW, RED).rotate(90, expand=True).resize(
+        (fill_to - track[0], track[3] - track[1]))
+    bar_mask = Image.new("L", bar.size, 0)
+    ImageDraw.Draw(bar_mask).rounded_rectangle((0, 0, bar.size[0] - 1, bar.size[1] - 1), z(20), fill=255)
+    c.img.paste(bar, (track[0], track[1]), bar_mask)
+    c.text((z(110), z(1475)), METER_LABEL, c.font("medium", z(30)), fill=CREAM)
+
+    c.text((z(110), z(1600)), "SQUAD ANTHEM", c.font("bold", z(30)), fill=INK)
+    song = f"{anthem['title']} · {anthem['artist']}"
+    c.text((z(110), z(1650)), song, c.fit(song, "bold", z(52), z(W - 220)), fill=INK)
+
+    small = f"{NOT_BOOKED} · Made-up demo data"
+    c.text((z(W // 2), z(1790)), small, c.fit(small, "medium", z(30), z(W - 120)), fill=CREAM, anchor="mm")
+    c.text((z(W // 2), z(1860)), FOOTER, c.font("bold", z(32)), fill=YELLOW, anchor="mm")
+
+    c.img = c.img.resize((W, H), Image.Resampling.LANCZOS)
+    c.draw = ImageDraw.Draw(c.img)
+    return c
+
+
+def render_card(plan, squad_name=DEFAULT_SQUAD, meters=None, anthem=None, font_dir=FONT_DIR):
+    """The Squad Card as PNG bytes, exactly 1080x1920."""
+    return build_card(plan, squad_name, meters, anthem, font_dir).png()
+
+
+# ---------- the on-screen story: one self-contained HTML document ----------
+
+def _e(value):
+    return _html.escape(str(value), quote=True)
+
+
+def _json_for_script(data):
+    """JSON that is safe inside a <script> element (no <, >, & or quotes that could end it)."""
+    text = json.dumps(data, ensure_ascii=True)
+    for ch, code in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026"), ("'", "\\u0027")):
+        text = text.replace(ch, code)
+    return text
+
+
+def _stars_svg(seed, count, w, h, colors=(CREAM, YELLOW)):
+    rnd = random.Random(seed)
+    return "".join(
+        f'<circle cx="{rnd.uniform(0, w):.1f}" cy="{rnd.uniform(0, h):.1f}" r="{rnd.choice((0.8, 1.1, 1.5, 2.2))}" '
+        f'fill="{rnd.choice(colors)}" opacity="{rnd.uniform(.55, 1):.2f}"/>' for _ in range(count))
+
+
+def _waves(y, amp, fill, opacity=1):
+    return (f'<path d="M0 {y} Q50 {y - amp} 100 {y} T200 {y} T300 {y} T400 {y} V360 H0Z" fill="{fill}" '
+            f'opacity="{opacity}"/>')
+
+
+def _foam(y, n=6, color=CREAM):
+    return "".join(f'<path d="M{20 + i * 64} {y} q14 -9 28 0" stroke="{color}" stroke-width="3" fill="none" '
+                   f'stroke-linecap="round" opacity=".9"/>' for i in range(n))
+
+
+def _sun(cx, cy, r, gid):
+    return (f'<circle cx="{cx}" cy="{cy}" r="{r * 2}" fill="url(#{gid})"/>'
+            f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="{CREAM}"/>')
+
+
+def _sun_def(gid):
+    return (f'<radialGradient id="{gid}"><stop offset="0" stop-color="{CREAM}" stop-opacity=".95"/>'
+            f'<stop offset=".45" stop-color="{CREAM}" stop-opacity=".35"/>'
+            f'<stop offset="1" stop-color="{CREAM}" stop-opacity="0"/></radialGradient>')
+
+
+def _sky_def(gid, top, bottom):
+    return (f'<linearGradient id="{gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}"/>'
+            f'<stop offset="1" stop-color="{bottom}"/></linearGradient>')
+
+
+def activity_svg(activity_id):
+    """Layered, original inline SVG art for each activity, in the palette. No images, no external files."""
+    a = re.sub(r"[^a-z]", "", activity_id or "") or "kayaking"
+    if a == "rafting":
+        body = (f'<defs>{_sky_def("rf-sky", YELLOW, RED)}{_sun_def("rf-sun")}</defs>'
+                f'<rect width="400" height="360" fill="url(#rf-sky)"/>{_sun(300, 78, 34, "rf-sun")}'
+                f'<path d="M0 170 L70 110 L130 150 L200 80 L270 140 L330 100 L400 150 V360 H0Z" fill="{INK}" opacity=".55"/>'
+                f'<path d="M0 205 L90 150 L170 190 L250 140 L400 200 V360 H0Z" fill="{INK}"/>'
+                f'{_waves(232, 22, RED)}{_foam(236)}{_waves(272, 20, INK)}{_foam(278, 6, YELLOW)}'
+                f'{_waves(310, 22, RED, .95)}{_foam(316)}'
+                f'<g transform="translate(112 222) rotate(-7)">'
+                f'<rect width="180" height="46" rx="23" fill="{YELLOW}" stroke="{INK}" stroke-width="4"/>'
+                f'<rect x="16" y="12" width="148" height="22" rx="11" fill="{CREAM}" stroke="{INK}" stroke-width="3"/>'
+                f'<circle cx="48" cy="2" r="10" fill="{INK}"/><circle cx="92" cy="0" r="10" fill="{INK}"/>'
+                f'<circle cx="136" cy="2" r="10" fill="{INK}"/>'
+                f'<path d="M40 8 L16 70 M100 6 L128 72 M140 8 L160 66" stroke="{INK}" stroke-width="5" stroke-linecap="round"/>'
+                f'<ellipse cx="14" cy="76" rx="8" ry="13" fill="{RED}" stroke="{INK}" stroke-width="3"/>'
+                f'<ellipse cx="130" cy="78" rx="8" ry="13" fill="{RED}" stroke="{INK}" stroke-width="3"/></g>')
+    elif a == "zipline":
+        body = (f'<defs>{_sky_def("zp-sky", YELLOW, "#F7C94A")}{_sun_def("zp-sun")}</defs>'
+                f'<rect width="400" height="360" fill="url(#zp-sky)"/>{_sun(84, 70, 30, "zp-sun")}'
+                f'<path d="M-20 260 Q90 150 210 250 T420 230 V360 H-20Z" fill="{RED}"/>'
+                f'<path d="M120 290 Q250 180 420 270 V360 H120Z" fill="{INK}"/>'
+                f'<path d="M-20 320 Q140 250 300 330 V360 H-20Z" fill="{CREAM}" opacity=".95"/>'
+                f'<rect x="40" y="96" width="12" height="190" fill="{INK}"/>'
+                f'<rect x="346" y="210" width="10" height="110" fill="{CREAM}" stroke="{INK}" stroke-width="2"/>'
+                f'<path d="M46 100 L352 214" stroke="{INK}" stroke-width="4"/>'
+                f'<g transform="translate(212 162)"><rect x="-14" y="-10" width="28" height="12" rx="4" fill="{RED}" '
+                f'stroke="{INK}" stroke-width="3"/><path d="M0 2 V34" stroke="{INK}" stroke-width="3"/>'
+                f'<circle cx="0" cy="44" r="11" fill="{INK}"/>'
+                f'<path d="M-12 56 Q0 50 12 56 L16 86 L4 84 L2 112 L-4 112 L-6 86 L-16 88Z" fill="{INK}"/>'
+                f'<path d="M-12 60 L-26 44 M12 60 L24 42" stroke="{INK}" stroke-width="6" stroke-linecap="round"/></g>')
+    elif a == "camping":
+        body = (f'<defs>{_sky_def("cp-sky", INK, "#3A1916")}<radialGradient id="cp-fire">'
+                f'<stop offset="0" stop-color="{YELLOW}" stop-opacity=".9"/><stop offset="1" stop-color="{RED}" '
+                f'stop-opacity="0"/></radialGradient></defs>'
+                f'<rect width="400" height="360" fill="url(#cp-sky)"/>{_stars_svg("camping", 70, 400, 200)}'
+                f'<path d="M80 40 l4 12 l12 4 l-12 4 l-4 12 l-4 -12 l-12 -4 l12 -4Z" fill="{YELLOW}"/>'
+                f'<path d="M250 90 l3 9 l9 3 l-9 3 l-3 9 l-3 -9 l-9 -3 l9 -3Z" fill="{YELLOW}"/>'
+                f'<circle cx="322" cy="62" r="28" fill="{CREAM}"/><circle cx="336" cy="54" r="26" fill="{INK}"/>'
+                f'<path d="M-20 260 Q200 170 420 260 V360 H-20Z" fill="{RED}"/>'
+                f'<rect y="318" width="400" height="42" fill="{INK}"/>'
+                f'<path d="M0 318 Q50 312 100 318 T200 318 T300 318 T400 318" stroke="{YELLOW}" stroke-width="3" fill="none"/>'
+                f'<path d="M140 300 L210 176 L280 300Z" fill="{YELLOW}" stroke="{CREAM}" stroke-width="3"/>'
+                f'<path d="M190 300 L210 246 L230 300Z" fill="{INK}"/>'
+                f'<path d="M210 176 V150 L236 158 L210 166" fill="{RED}" stroke="{CREAM}" stroke-width="2"/>'
+                f'<circle cx="92" cy="292" r="34" fill="url(#cp-fire)"/>'
+                f'<path d="M80 300 Q86 274 92 266 Q100 280 104 300Z" fill="{YELLOW}"/>'
+                f'<path d="M86 300 Q90 284 94 280 Q98 290 98 300Z" fill="{RED}"/>')
+    else:  # kayaking
+        body = (f'<defs>{_sky_def("ky-sky", CREAM, YELLOW)}{_sun_def("ky-sun")}'
+                f'{_sky_def("ky-water", "#2A1512", INK)}</defs>'
+                f'<rect width="400" height="360" fill="url(#ky-sky)"/>{_sun(250, 82, 32, "ky-sun")}'
+                f'<path d="M0 180 L80 120 L150 180Z" fill="{RED}"/><path d="M110 180 L230 100 L400 180Z" fill="{INK}"/>'
+                f'<rect y="178" width="400" height="182" fill="url(#ky-water)"/>'
+                + "".join(f'<path d="M0 {y} Q25 {y - 6} 50 {y} T100 {y} T150 {y} T200 {y} T250 {y} T300 {y} '
+                          f'T350 {y} T400 {y}" stroke="{CREAM if i % 2 else YELLOW}" stroke-width="2.5" fill="none" '
+                          f'opacity=".8"/>' for i, y in enumerate(range(200, 360, 26)))
+                + f'<g transform="translate(200 262) rotate(-4)">'
+                f'<path d="M-130 0 Q-70 -26 0 -26 Q70 -26 130 0 Q70 20 0 20 Q-70 20 -130 0Z" fill="{RED}" '
+                f'stroke="{CREAM}" stroke-width="3"/><ellipse cx="0" cy="-10" rx="32" ry="10" fill="{INK}"/>'
+                f'<circle cx="0" cy="-34" r="11" fill="{INK}"/><path d="M-10 -24 Q0 -30 10 -24 L8 -10 L-8 -10Z" fill="{INK}"/>'
+                f'<path d="M-90 40 L90 -84" stroke="{YELLOW}" stroke-width="5" stroke-linecap="round"/>'
+                f'<ellipse cx="-92" cy="42" rx="9" ry="16" transform="rotate(-55 -92 42)" fill="{YELLOW}" stroke="{CREAM}" stroke-width="2"/>'
+                f'<ellipse cx="92" cy="-86" rx="9" ry="16" transform="rotate(-55 92 -86)" fill="{YELLOW}" stroke="{CREAM}" stroke-width="2"/></g>')
+    return (f'<svg class="art" viewBox="0 0 400 360" preserveAspectRatio="xMidYMid slice" role="img" '
+            f'aria-label="Illustration">{body}</svg>')
+
+
+STORY_CSS = """
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:transparent;font-family:'Poppins',system-ui,sans-serif;color:#131313;-webkit-font-smoothing:antialiased}
+.wrap{display:flex;justify-content:center;padding:8px}
+.frame{position:relative;width:min(420px,calc(100vw - 16px),calc((100vh - 16px)*9/16));aspect-ratio:9/16;
+  border-radius:28px;overflow:hidden;background:#131313;box-shadow:0 18px 50px rgba(19,19,19,.35),0 0 0 2px #131313;
+  container-type:inline-size;user-select:none;-webkit-tap-highlight-color:transparent;cursor:pointer}
+.grain{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.12;mix-blend-mode:overlay;z-index:5}
+.bars{position:absolute;top:10px;left:12px;right:12px;display:flex;gap:4px;z-index:6}
+.bars span{flex:1;height:3px;border-radius:3px;background:rgba(254,244,219,.35);overflow:hidden}
+.bars i{display:block;height:100%;width:0;background:#FEF4DB}
+.bars span.done i{width:100%}
+.bars span.now i{width:100%;animation:fill .6s ease-out}
+@keyframes fill{from{width:0}to{width:100%}}
+.top{position:absolute;top:22px;left:16px;right:16px;display:flex;justify-content:space-between;z-index:6;
+  font:700 3cqw/1 'Poppins';letter-spacing:.08em;color:#FEF4DB;text-shadow:0 1px 6px rgba(0,0,0,.3)}
+.page{position:absolute;inset:0;display:none;flex-direction:column;padding:15cqw 7cqw 18cqw}
+.page.active{display:flex}
+.page .rise{opacity:0;transform:translateY(14px)}
+.page.active .rise{animation:rise .65s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0)*90ms)}
+@keyframes rise{from{opacity:0;transform:translateY(18px) scale(.98)}to{opacity:1;transform:none}}
+.kicker{font:700 3.4cqw/1.2 'Poppins';letter-spacing:.12em;text-transform:uppercase}
+.h1{font:800 13cqw/1.02 'Poppins';letter-spacing:-.02em}
+.h2{font:800 10cqw/1.05 'Poppins';letter-spacing:-.02em}
+.big{font:800 16cqw/1 'Poppins';letter-spacing:-.03em}
+.mid{font:700 6.2cqw/1.15 'Poppins'}
+.small{font:500 3.6cqw/1.35 'Poppins'}
+.glass{background:rgba(254,244,219,.14);border:1px solid rgba(254,244,219,.38);border-radius:22px;padding:5cqw;
+  backdrop-filter:blur(14px) saturate(1.2);-webkit-backdrop-filter:blur(14px) saturate(1.2);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
+.solid{background:#FEF4DB;border:2px solid #131313;border-radius:22px;padding:5cqw;box-shadow:6px 6px 0 #131313}
+.cream{color:#FEF4DB}.yellow{color:#F4B300}.red{color:#EA4839}.ink{color:#131313}
+.gap>*+*{margin-top:3.4cqw}
+.p1{background:radial-gradient(120% 70% at 85% 10%,rgba(254,244,219,.55),transparent 60%),linear-gradient(165deg,#F4B300 0%,#F08A2A 48%,#EA4839 100%)}
+.p2{background:#131313;padding:0}
+.p2 .art{position:absolute;inset:0 0 34% 0;width:100%;height:66%}
+.p2 .shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(19,19,19,0) 40%,rgba(19,19,19,.85) 66%,#131313 80%)}
+.p2 .content{position:absolute;left:7cqw;right:7cqw;bottom:18cqw}
+.p3{background:radial-gradient(90% 60% at 100% 0%,rgba(244,179,0,.55),transparent 60%),linear-gradient(180deg,#FEF4DB,#FFE6A3)}
+.p4{background:radial-gradient(80% 50% at 90% 15%,rgba(234,72,57,.75),transparent 60%),radial-gradient(70% 40% at 0% 95%,rgba(244,179,0,.45),transparent 60%),#131313}
+.p5{background:radial-gradient(80% 60% at 50% 40%,rgba(244,179,0,.45),transparent 65%),linear-gradient(170deg,#EA4839,#7A1E16 70%,#131313)}
+.p6{background:radial-gradient(90% 60% at 10% 0%,rgba(234,72,57,.35),transparent 60%),linear-gradient(180deg,#FEF4DB,#F4B300)}
+.label{position:absolute;right:4cqw;top:28%;font:600 2.6cqw/1 'Poppins';background:rgba(254,244,219,.85);color:#131313;
+  padding:1.4cqw 2.4cqw;border-radius:99px}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:3cqw}
+.meter .row{margin-bottom:1.4cqw}
+.meter .track{height:2.8cqw;border-radius:99px;background:rgba(254,244,219,.18);overflow:hidden}
+.meter .track i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#F4B300,#EA4839);
+  box-shadow:0 0 14px rgba(244,179,0,.6);transition:width 1s cubic-bezier(.2,.8,.2,1);transition-delay:calc(var(--i,0)*120ms)}
+.page.active .meter .track i{width:var(--v)}
+.disc{width:46cqw;height:46cqw;margin:2cqw auto 4cqw;border-radius:50%;
+  background:repeating-radial-gradient(circle,#131313 0 2px,#262626 2px 4px);box-shadow:0 0 0 3px #FEF4DB,0 20px 60px rgba(244,179,0,.45);
+  display:flex;align-items:center;justify-content:center}
+.disc b{width:16cqw;height:16cqw;border-radius:50%;background:radial-gradient(circle,#FEF4DB 0 14%,#F4B300 15% 100%)}
+.page.active .disc{animation:spin 9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.btns{display:flex;flex-wrap:wrap;gap:2.4cqw}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:1.6cqw;font:700 3.8cqw/1 'Poppins';text-decoration:none;
+  color:#131313;background:#FEF4DB;border:2px solid #131313;border-radius:14px;padding:3.2cqw 4cqw;box-shadow:4px 4px 0 #131313;
+  cursor:pointer;transition:transform .08s,box-shadow .08s}
+.btn:active{transform:translate(3px,3px);box-shadow:1px 1px 0 #131313}
+.btn.primary{background:#EA4839;color:#FFFFFF;width:100%;font-size:5cqw;padding:4.2cqw}
+.btn.half{flex:1 1 40%}
+.btn.dark{background:#131313;color:#FEF4DB;border-color:#131313;box-shadow:4px 4px 0 #EA4839}
+.note{font:500 3.1cqw/1.35 'Poppins';color:#131313;opacity:.85}
+.status{font:600 3.2cqw/1.3 'Poppins';min-height:4cqw}
+.foot{position:absolute;left:0;right:0;bottom:4.2cqw;text-align:center;font:600 2.8cqw/1 'Poppins';letter-spacing:.04em;z-index:4}
+.nav{position:absolute;left:5cqw;right:5cqw;bottom:9cqw;display:flex;justify-content:space-between;z-index:6;pointer-events:none}
+.nav button{pointer-events:auto;font:700 3.2cqw/1 'Poppins';color:#FEF4DB;background:rgba(19,19,19,.35);border:1px solid rgba(254,244,219,.45);
+  border-radius:99px;padding:2cqw 4.4cqw;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);cursor:pointer}
+.nav button[disabled]{opacity:.3}
+textarea.copy{position:absolute;left:-9999px;top:0;width:1px;height:1px}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  .page .rise{opacity:1;transform:none}
+}
+"""
+
+STORY_JS = r"""
+(function(){
+  const data = JSON.parse(document.getElementById('ss-data').textContent);
+  const frame = document.querySelector('.frame');
+  const pages = Array.from(document.querySelectorAll('.page'));
+  const bars = Array.from(document.querySelectorAll('.bars span'));
+  const back = document.getElementById('ss-back'), next = document.getElementById('ss-next');
+  const status = document.getElementById('ss-status');
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let current = Math.min(Math.max(data.start || 0, 0), pages.length - 1);
+  const fmt = n => Math.round(n).toLocaleString('en-US');
+
+  function countUp(page){
+    page.querySelectorAll('[data-count]').forEach(el => {
+      const end = Number(el.dataset.count), pre = el.dataset.prefix || '', post = el.dataset.suffix || '';
+      if (reduce) { el.textContent = pre + fmt(end) + post; return; }
+      const t0 = performance.now(), dur = 900;
+      (function step(t){
+        const k = Math.min((t - t0) / dur, 1), e = 1 - Math.pow(1 - k, 3);
+        el.textContent = pre + fmt(end * e) + post;
+        if (k < 1) requestAnimationFrame(step);
+      })(t0);
+    });
+  }
+  function show(i){
+    current = Math.min(Math.max(i, 0), pages.length - 1);
+    pages.forEach((p, n) => p.classList.toggle('active', n === current));
+    bars.forEach((b, n) => { b.classList.toggle('done', n < current); b.classList.toggle('now', n === current); });
+    back.disabled = current === 0; next.disabled = current === pages.length - 1;
+    countUp(pages[current]);
+  }
+  frame.addEventListener('click', ev => {
+    if (ev.target.closest('a,button,textarea')) return;
+    const r = frame.getBoundingClientRect();
+    show(current + ((ev.clientX - r.left) < r.width * 0.35 ? -1 : 1));
+  });
+  back.addEventListener('click', () => show(current - 1));
+  next.addEventListener('click', () => show(current + 1));
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowRight') show(current + 1);
+    if (ev.key === 'ArrowLeft') show(current - 1);
+  });
+
+  // ---- sharing ----
+  // The story runs in a same-origin iframe without the web-share permission, so the parent page's share sheet
+  // is tried first, then this frame's, then text-only sharing, then a download.
+  function hosts(){ const out = []; try { if (window.parent && window.parent !== window && window.parent.navigator) out.push(window.parent); } catch (e) {} out.push(window); return out; }
+  function pngFile(win){
+    const bin = atob(data.png), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const W = win || window;
+    return new W.File([new W.Blob([bytes], {type: 'image/png'})], 'squad-card.png', {type: 'image/png'});
+  }
+  function say(text){ status.textContent = text; }
+  function download(){
+    const a = document.createElement('a');
+    a.href = 'data:image/png;base64,' + data.png; a.download = 'squad-card.png';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  document.getElementById('ss-share').addEventListener('click', async () => {
+    for (const w of hosts()) {
+      try {
+        const nav = w.navigator, file = pngFile(w);
+        if (nav.canShare && nav.share && nav.canShare({files: [file]})) {
+          await nav.share({files: [file], title: 'Squad Story', text: data.text}); say('Shared.'); return;
+        }
+      } catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    for (const w of hosts()) {
+      try {
+        if (w.navigator.share) { await w.navigator.share({title: 'Squad Story', text: data.text, url: data.url}); say('Shared the plan text. Download the image to add it.'); return; }
+      } catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    download(); say('Sharing is not available here, so the image was downloaded. Post it from your gallery.');
+  });
+  document.getElementById('ss-download').addEventListener('click', ev => { ev.preventDefault(); download(); say('Image downloaded.'); });
+  document.getElementById('ss-copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(data.text); say('Plan text copied.'); return; } catch (e) {}
+    const t = document.getElementById('ss-copytext'); t.value = data.text; t.select();
+    try { document.execCommand('copy'); say('Plan text copied.'); } catch (e) { say('Copy is blocked here. Use the WhatsApp button instead.'); }
+  });
+  show(current);
+})();
+"""
+
+
+def _page(n, css_class, inner, foot_class="cream"):
+    return (f'<section class="page {css_class}" data-page="{n}" aria-label="Page {n} of {PAGE_COUNT}">{inner}'
+            f'<div class="foot {foot_class}">{_e(FOOTER)}</div></section>')
+
+
+def _rise(i, inner, cls=""):
+    return f'<div class="rise {cls}" style="--i:{i}">{inner}</div>'
+
+
+def story_html(plan, squad_name=DEFAULT_SQUAD, mode="plain", punchline=None, meters=None, anthem=None,
+               card_png=b"", start_page=0):
+    """The whole on-screen story as one self-contained HTML document (for st.components.v1.html).
+    Every dynamic value is escaped. No external images: all art is inline SVG. Only Poppins is loaded, from
+    Google Fonts. card_png (the Squad Card) is embedded as base64 for Share and Download."""
+    squad = sanitize_squad_name(squad_name)
+    meters = meters or hype_meters(plan, squad)
+    anthem = anthem or pick_anthem(plan, squad)
+    label, category, _ = vibe_for(plan["activity_ids"])
+    caption = punchline if (mode == "fun" and punchline) else NEUTRAL_CAPTION
+    text = share_text(plan, squad, anthem)
+    when = nice_date(plan["date"]) or "Date not picked yet"
+    if plan["date"] and plan["time"]:
+        when += f" · {plan['time']}"
+    names = " + ".join(plan["activity_names"])
+    duration = f" · {plan['duration_minutes']} min" if plan["duration_minutes"] else ""
+
+    p1 = _page(1, "p1", (
+        _rise(0, '<div class="kicker ink">Squad Story · concept</div>')
+        + _rise(1, '<div class="h1 ink" style="margin-top:4cqw">Your squad\'s trip, in 6 pages</div>')
+        + '<div style="flex:1"></div>'
+        + _rise(2, f'<div class="solid gap"><div class="kicker red">Squad</div><div class="h2">{_e(squad)}</div>'
+                   f'<div class="row"><div><div class="kicker red">Friends</div>'
+                   f'<div class="big" data-count="{int(plan["people"])}">{int(plan["people"])}</div></div>'
+                   f'<div style="text-align:right"><div class="kicker red">Date</div>'
+                   f'<div class="mid">{_e(when)}</div></div></div></div>')
+    ), "ink")
+    p2 = _page(2, "p2", (
+        activity_svg(plan["main_id"]) + '<div class="shade"></div><div class="label">Illustration</div>'
+        + '<div class="content gap">'
+        + _rise(0, '<div class="kicker yellow">Your #1 pick</div>')
+        + _rise(1, f'<div class="h1 cream">{_e(plan["main_name"])}</div>')
+        + _rise(2, f'<div class="glass"><div class="mid cream">{_e(money(plan["main_price"]))} per person'
+                   f'{_e(duration)}</div>'
+                   + (f'<div class="small cream" style="margin-top:2cqw">Plus {_e(", ".join(plan["activity_names"][1:]))}</div>'
+                      if len(plan["activity_names"]) > 1 else "") + '</div>')
+        + '</div>'
+    ))
+    budget_block = ""
+    if plan["under_budget"] is not None:
+        budget_block = (f'<div class="solid" style="background:#131313"><div class="kicker yellow">Under budget</div>'
+                        f'<div class="h2 yellow" data-count="{plan["under_budget"]}" data-prefix="Rs ">'
+                        f'{_e(money(plan["under_budget"]))}</div><div class="small cream">Budget: '
+                        f'{_e(money(plan["budget"]))}</div></div>')
+    elif plan["over_budget"] is not None:
+        budget_block = (f'<div class="solid" style="background:#131313"><div class="kicker yellow">Over budget by</div>'
+                        f'<div class="h2 cream">{_e(money(plan["over_budget"]))}</div><div class="small cream">'
+                        f'Budget: {_e(money(plan["budget"]))}</div></div>')
+    p3 = _page(3, "p3", (
+        _rise(0, '<div class="h1 ink">The numbers</div>')
+        + '<div class="gap" style="margin-top:5cqw">'
+        + _rise(1, f'<div class="solid" style="background:#F4B300"><div class="kicker">Per person</div>'
+                   f'<div class="big" data-count="{plan["per_person"]}" data-prefix="Rs ">{_e(money(plan["per_person"]))}</div>'
+                   f'<div class="small">{_e(names)}</div></div>')
+        + _rise(2, f'<div class="solid" style="background:#EA4839;color:#fff"><div class="kicker">Total for '
+                   f'{int(plan["people"])}</div><div class="big" data-count="{plan["total"]}" data-prefix="Rs ">'
+                   f'{_e(money(plan["total"]))}</div></div>')
+        + _rise(3, f'<div class="solid row"><div><div class="kicker red">Places held</div>'
+                   f'<div class="h2" data-count="{plan["held"]}">{plan["held"]}</div></div>'
+                   f'<div class="mid" style="text-align:right">{_e(NOT_BOOKED)}</div></div>')
+        + (_rise(4, budget_block) if budget_block else "")
+        + '</div>'
+    ), "ink")
+    meter_html = "".join(
+        _rise(2 + i, f'<div class="meter"><div class="row"><span class="mid cream">{_e(name)}</span>'
+                     f'<span class="mid yellow" data-count="{value}" data-suffix="%">{value}%</span></div>'
+                     f'<div class="track"><i style="--v:{value}%;--i:{i}"></i></div></div>')
+        for i, (name, value) in enumerate(meters.items()))
+    p4 = _page(4, "p4", (
+        _rise(0, '<div class="kicker yellow">Your vibe</div>')
+        + _rise(1, f'<div class="h1 cream" style="margin:2cqw 0 5cqw">{_e(label)}</div>')
+        + f'<div class="glass gap">{meter_html}'
+        + f'<div class="small cream" style="opacity:.8">{_e(METER_LABEL)}</div></div>'
+        + _rise(7, f'<div class="mid {"yellow" if mode == "fun" and punchline else "cream"}" '
+                   f'style="margin-top:5cqw">{_e(caption)}</div>')
+    ))
+    p5 = _page(5, "p5", (
+        _rise(0, '<div class="kicker yellow">Your squad anthem</div>')
+        + _rise(1, '<div class="disc"><b></b></div>')
+        + _rise(2, f'<div class="h2 cream">{_e(anthem["title"])}</div>')
+        + _rise(3, f'<div class="mid yellow" style="margin:1.5cqw 0 5cqw">{_e(anthem["artist"])}</div>')
+        + _rise(4, f'<div class="btns"><a class="btn half" href="{_e(spotify_search(anthem))}" target="_blank" '
+                   f'rel="noopener noreferrer">Search on Spotify</a><a class="btn half" href="{_e(ytmusic_search(anthem))}" '
+                   f'target="_blank" rel="noopener noreferrer">Search on YouTube Music</a></div>')
+        + _rise(5, '<div class="small cream" style="margin-top:3cqw;opacity:.85">A suggestion for fun. Search links '
+                   'open the public search page; nothing plays here. Use Shuffle anthem below the story for another.</div>')
+    ))
+    p6 = _page(6, "p6", (
+        _rise(0, '<div class="h1 ink">Share it</div>')
+        + _rise(1, '<div class="small" style="margin:2cqw 0 4cqw">Websites can\'t post to Instagram for you. Share '
+                   'opens your phone\'s share sheet with the Squad Card image.</div>')
+        + _rise(2, '<button class="btn primary" id="ss-share" type="button">Share</button>')
+        + _rise(3, '<div class="btns" style="margin-top:3cqw">'
+                   '<a class="btn half" id="ss-download" href="#" download="squad-card.png">Download image</a>'
+                   f'<a class="btn half" href="{_e(whatsapp_link(text))}" target="_blank" rel="noopener noreferrer">WhatsApp</a>'
+                   '<button class="btn half" id="ss-copy" type="button">Copy text</button>'
+                   f'<a class="btn half dark" href="{_e(INSTAGRAM_LINK)}" target="_blank" rel="noopener">Open Instagram</a>'
+                   '</div>')
+        + _rise(4, '<div class="note" style="margin-top:2.4cqw">Open Instagram: best effort, may not open on every phone.</div>')
+        + _rise(5, f'<div class="mid" style="margin-top:4cqw">{_e(SHARE_HINT)}</div>')
+        + '<div class="status" id="ss-status" role="status" aria-live="polite" style="margin-top:2cqw"></div>'
+        + '<textarea class="copy" id="ss-copytext" aria-hidden="true" tabindex="-1"></textarea>'
+    ), "ink")
+
+    payload = {"png": base64.b64encode(card_png or b"").decode("ascii"), "text": text, "url": SHARE_URL,
+               "start": int(start_page)}
+    grain = ('<svg class="grain" aria-hidden="true"><filter id="ss-noise"><feTurbulence type="fractalNoise" '
+             'baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/><feColorMatrix type="saturate" values="0"/>'
+             '</filter><rect width="100%" height="100%" filter="url(#ss-noise)"/></svg>')
+    bars = "".join("<span><i></i></span>" for _ in range(PAGE_COUNT))
+    return (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<link rel="preconnect" href="https://fonts.googleapis.com">'
+        '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+        '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700;800&amp;display=swap">'
+        f'<style>{STORY_CSS}</style></head><body><div class="wrap">'
+        f'<div class="frame" role="region" aria-label="Squad Story">'
+        f'<div class="bars">{bars}</div><div class="top"><span>SQUAD STORY</span><span>FOR FUN · CONCEPT</span></div>'
+        f'{p1}{p2}{p3}{p4}{p5}{p6}{grain}'
+        '<div class="nav"><button id="ss-back" type="button">Back</button><button id="ss-next" type="button">Next</button></div>'
+        '</div></div>'
+        f'<script type="application/json" id="ss-data">{_json_for_script(payload)}</script>'
+        f'<script>{STORY_JS}</script></body></html>'
+    )
