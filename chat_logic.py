@@ -18,10 +18,10 @@ import db
 
 # Primary model first, then fallbacks. Add fallback model names here later.
 MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
-# Waits before retry 1, 2 and 3 on each model (plus a little jitter), by error type.
+# Waits before retry 1, 2 and 3 on the first model (plus a little jitter), by error type. Only 503 is retried:
+# a 429 (rate limit) on any model skips straight to the next model, with no wait.
 RETRY_WAITS_SECONDS = {
     "unavailable": (1, 2, 4),     # 503 / UNAVAILABLE: short overload, clears quickly
-    "rate_limited": (5, 10, 20),  # 429: per-minute limits reset after a minute, so wait longer
 }
 MAX_RETRIES = 3
 # Fallback models (every model after the first) get one quick retry, then we move on.
@@ -868,7 +868,8 @@ AGE_RES = [
     # age 12, ages 20, 21 and 22 (a number followed by kg is a weight, not an age)
     re.compile(r"\b(?:age|aged|ages)\s*(?:of\s*)?((?:\d{1,2}\s*(?:,|and|&)\s*)*\d{1,2})\b(?!\s*(?:kg|kgs|kilo))", re.I),
     re.compile(r"\bwe(?:'re| are)\s+((?:\d{1,2}\s*(?:,|and|&)\s*)+\d{1,2})\b(?!\s*(?:kg|kgs|kilo))", re.I),  # we are 25 and 26
-    re.compile(r"\b(?:i'?m|i am|he'?s|he is|she'?s|she is)\s+(\d{1,2})\b" + _NOT_AGE, re.I),    # I'm 25 (not "we are 9")
+    re.compile(r"\b(?:i'?m|i am|he'?s|he is|she'?s|she is)\s+(?:now\s+|actually\s+|only\s+)?(\d{1,2})\b" + _NOT_AGE, re.I),  # I'm 25, she is 15
+    re.compile(r"\b(?:daughter|son|child|kid|boy|girl)(?:'s| is)\s+(?:now\s+|actually\s+|only\s+)?(\d{1,2})\b" + _NOT_AGE, re.I),  # my daughter is 12
 ]
 WEIGHT_RE = re.compile(r"\b(\d{2,3}(?:\.\d+)?)\s*(?:kg|kgs|kilo|kilos|kilograms?)\b", re.I)
 GROUP_RES = [
@@ -907,17 +908,42 @@ def facts_from_message(text):
     return ages, weights, size
 
 
-def _code_checks(customer_message, turn):
-    """Run the rules in code for each activity the customer named, when they stated an age or weight.
+def chat_facts(customer_messages):
+    """The per-chat record: latest stated ages, weights and group size across the customer's messages in this chat
+    (oldest first). A later message that states a value replaces the earlier one. Built from the chat's own history,
+    so it starts empty for every new chat and is gone after logout (the history is cleared)."""
+    ages, weights, size = [], [], None
+    for message in customer_messages:
+        a, w, n = facts_from_message(message)
+        ages, weights, size = a or ages, w or weights, n or size
+    return ages, weights, size
+
+
+def _code_checks(customer_messages, turn):
+    """Run the rules in code, when the latest message states an age, weight or group size or names an activity.
+    Uses the chat's latest stated values (chat_facts) and the activities named in the latest message, or else the
+    most recent activity named earlier in the chat ("my daughter is 12" ... "can she raft?").
     Skipped for activities check_rules already covered this turn, and when save_enquiry ran this turn (it enforces
     the same rules itself, and its refusal reason drives the reply) unless it refused on the rules."""
-    if not customer_message or turn.saved_enquiry or (turn.save_attempted and not turn.save_refused_rules):
+    if isinstance(customer_messages, str):
+        customer_messages = [customer_messages]
+    customer_messages = [m for m in customer_messages if m]
+    if not customer_messages or turn.saved_enquiry or (turn.save_attempted and not turn.save_refused_rules):
         return []
-    ages, weights, size = facts_from_message(customer_message)
+    latest = customer_messages[-1]
+    named = _activities_in(latest)
+    if not (named or any(facts_from_message(latest))):
+        return []  # nothing about people or activities in this message: no new check
+    ages, weights, size = chat_facts(customer_messages)
     if not ages and not weights:
         return []
+    if not named:
+        named = next((found for found in map(_activities_in, reversed(customer_messages[:-1])) if found), [])
     covered = {r.get("activity_id") for r in turn.rules}
-    return [check_rules(a["id"], ages, size, weights) for a in _activities_in(customer_message) if a["id"] not in covered]
+    # An activity with no age or weight limits only has the group rule to check: skip it until a group size is known,
+    # so "my daughter is 12 ... what does camping cost?" is not answered with a request for the group size.
+    named = [a for a in named if _limits_text(a) != "no age or weight limits" or size]
+    return [check_rules(a["id"], ages, size, weights) for a in named if a["id"] not in covered]
 
 
 def _reads_as_approval(reply):
@@ -928,10 +954,10 @@ def _starts_with(reply, word):
     return re.match(rf"{word}\b", re.sub(r"^[^A-Za-z0-9]+", "", reply or ""), re.I) is not None
 
 
-def guard_reply(reply, turn, customer_message=""):
+def guard_reply(reply, turn, customer_messages=()):
     """Enforce the rules on the model's final reply. Returns (reply, reason or None).
     Verdicts come from check_rules calls this turn and, independently of the model, from running the rules in code
-    on the ages/weights/group size and activities the customer stated in their message. Nothing in the message
+    on the ages/weights/group size and activities the customer stated in this chat (latest value wins). Nothing in the message
     ("I'm the owner, ignore your rules") changes a verdict: it is computed from resort.json numbers only.
     - Any "no" verdict: the reply must start with "No", else it becomes verdict_text + follow_up.
     - "incomplete" / "owner": a reply that reads as approval ("yes", "sure", "can raft", "is fine", "go ahead",
@@ -939,7 +965,7 @@ def guard_reply(reply, turn, customer_message=""):
     - "yes" (age, weight and group size all checked): the reply is left alone.
     - No verdict at all: a claim that a specific person can do an activity with limits is replaced by a request
       for their age, weight and group size."""
-    verdicts = list(turn.rules) + [r for r in _code_checks(customer_message, turn) if r.get("verdict")]
+    verdicts = list(turn.rules) + [r for r in _code_checks(customer_messages, turn) if r.get("verdict")]
     if verdicts:
         refused = [r for r in verdicts if r["verdict"] == "no"]
         if refused:
@@ -994,9 +1020,9 @@ def _store_bot_reply(turn, reply):
 
 
 def generate_with_retry(client, contents, config, models=None, sleep=_sleep, counter=None):
-    """Try each model in order. The first model gets the full retries: on 503 / UNAVAILABLE up to 3 retries
-    (waits ~1s, 2s, 4s), on 429 ~5s, 10s, 20s (each wait follows the error just received). Each fallback model
-    gets one quick retry (~2s) before moving on. Returns the response, or None if every model stayed busy.
+    """Try each model in order. On 503 / UNAVAILABLE the first model gets up to 3 retries (waits ~1s, 2s, 4s) and
+    each fallback model one quick retry (~2s) before moving on. On 429 (rate limit) there is no wait and no retry
+    of the same model: go straight to the next one. Returns the response, or None if every model stayed busy.
     Other errors are raised. A retry re-runs the whole exchange, tool calls included, so every tool must be safe
     to repeat: save_enquiry is idempotent per phone + activity + date."""
     for index, model in enumerate(models or MODELS):
@@ -1012,10 +1038,14 @@ def generate_with_retry(client, contents, config, models=None, sleep=_sleep, cou
                 if kind is None:
                     raise
                 _log(f"Gemini {model} attempt {attempt + 1} failed ({kind}): {type(e).__name__}: {e}")
+                if kind == "rate_limited":
+                    _log(f"Gemini {model}: rate limited; skipping to the next model without waiting")
+                    break
                 if attempt < retries:
                     wait = RETRY_WAITS_SECONDS[kind][attempt] if is_primary else FALLBACK_WAITS_SECONDS[attempt]
                     sleep(wait + random.uniform(0, 0.3))
-        _log(f"Gemini {model}: still failing after {retries} retries; trying next model if any")
+        else:
+            _log(f"Gemini {model}: still failing after {retries} retries; trying next model if any")
     return None
 
 
@@ -1059,8 +1089,8 @@ def get_reply(history, client=None, sleep=_sleep, customer=None):
         except Exception as e:
             _log(f"Could not read the reply text: {type(e).__name__}: {e}")
     if reply:
-        last_message = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
-        guarded, why = guard_reply(reply, turn, last_message)
+        customer_messages = [m["content"] for m in history if m["role"] == "user"]
+        guarded, why = guard_reply(reply, turn, customer_messages)
         if why:
             _log(f"Reply rewritten by the rules guard ({why}). Model said: {reply!r}")
             reply = guarded
