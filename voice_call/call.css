@@ -1,0 +1,105 @@
+/* Call-style voice panel. Same palette, borders and pills as ui.py (no web fonts loaded here: no CDN). */
+:root {
+  --cream: #FEF4DB; --white: #FFFFFF; --ink: #131313; --red: #EA4839; --yellow: #F4B300;
+  --grey: #ECECEB; --bubble: #FFE9A8; --muted: #3d3d3d;
+  --av: 112px;
+  --body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --head: 'Poppins', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; background: transparent; }
+body { font-family: var(--body); color: var(--ink); padding: 2px 8px 10px 2px; } /* room for the hard shadow */
+
+.call { background: var(--white); border: 2px solid var(--ink); border-radius: 14px; box-shadow: 6px 6px 0 var(--ink);
+  padding: 12px 16px 12px; }
+
+/* ---------- pills (same as .pv-pill in ui.py) ---------- */
+.call-head { display: flex; align-items: center; justify-content: space-between; gap: .4rem; }
+.pill { display: inline-block; font: 700 .72rem/1 var(--body); letter-spacing: .04em; text-transform: uppercase;
+  padding: .38rem .65rem; border: 2px solid var(--ink); border-radius: 999px; white-space: nowrap; background: var(--white); }
+.pill-concept { background: var(--yellow); }
+.call[data-phase="listening"] .pill-state { background: var(--red); color: var(--white); }
+.call[data-phase="thinking"] .pill-state { background: var(--yellow); }
+.call[data-phase="speaking"] .pill-state { background: var(--ink); color: var(--white); }
+
+/* ---------- two sides with a thin line between ---------- */
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 2px minmax(0, 1fr); gap: 18px; margin-top: 6px; }
+.divider { background: var(--ink); border-radius: 2px; align-self: stretch; }
+.side { display: flex; flex-direction: column; align-items: center; min-width: 0; --s: 1; }
+.you { --c: var(--yellow); }
+.bot { --c: var(--red); }
+
+/* ---------- avatar with a ring that follows the voice level (--s is set from JS) ---------- */
+.avatar-wrap { position: relative; width: calc(var(--av) * 1.62); height: calc(var(--av) * 1.62);
+  display: grid; place-items: center; }
+.ring, .halo { position: absolute; left: 50%; top: 50%; width: calc(var(--av) + 18px); height: calc(var(--av) + 18px);
+  border-radius: 50%; will-change: transform; }
+.ring { border: 3px solid var(--ink); transform: translate(-50%, -50%) scale(var(--s)); }
+.halo { background: var(--c); opacity: .28; transform: translate(-50%, -50%) scale(calc(var(--s) * 1.1)); }
+.avatar { position: relative; width: var(--av); height: var(--av); border-radius: 50%; border: 3px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--ink); display: grid; place-items: center;
+  font: 800 calc(var(--av) * .34)/1 var(--head); letter-spacing: -.02em; user-select: none; }
+.avatar-you { background: var(--yellow); color: var(--ink); }
+.avatar-bot { background: var(--red); }
+
+/* idle: a gentle, slow pulse */
+.side:not(.live) .ring { animation: breathe-ring 3.6s ease-in-out infinite; }
+.side:not(.live) .halo { animation: breathe-halo 3.6s ease-in-out infinite; }
+.bot:not(.live) .ring, .bot:not(.live) .halo { animation-delay: -1.8s; }
+@keyframes breathe-ring { 0%, 100% { transform: translate(-50%, -50%) scale(1); } 50% { transform: translate(-50%, -50%) scale(1.06); } }
+@keyframes breathe-halo { 0%, 100% { transform: translate(-50%, -50%) scale(1.08); opacity: .18; }
+  50% { transform: translate(-50%, -50%) scale(1.2); opacity: .32; } }
+
+/* thinking: dashed ring turning slowly around the assistant */
+.bot.thinking .ring { border-style: dashed; animation: spin 2.4s linear infinite; }
+@keyframes spin { from { transform: translate(-50%, -50%) rotate(0deg); } to { transform: translate(-50%, -50%) rotate(360deg); } }
+
+/* ---------- names and captions (same colours as the chat bubbles) ---------- */
+.name { font: 800 1rem/1.2 var(--head); margin: 0 0 6px; text-align: center; overflow-wrap: anywhere; }
+.caption { position: relative; width: 100%; max-width: 380px; min-height: 4.4em; max-height: 10em; overflow-y: auto; padding: .55rem .8rem;
+  border-radius: 14px; font-size: .95rem; line-height: 1.4; overflow-wrap: anywhere; }
+.caption-you { background: var(--bubble); border: 2px solid var(--ink); }
+.caption-bot { background: var(--white); border: 2px solid var(--red); }
+.placeholder { color: #6b6b6b; font-style: italic; }
+.w { transition: opacity .12s linear; }
+.w.later { opacity: .2; }
+.hint { margin: 6px 0 0; font-size: .78rem; color: var(--muted); text-align: center; max-width: 380px; }
+
+.dots { display: inline-flex; gap: 6px; align-items: center; height: 1.4em; }
+.dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--ink); animation: dot 1.2s ease-in-out infinite; }
+.dots i:nth-child(2) { animation-delay: .15s; }
+.dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes dot { 0%, 80%, 100% { transform: translateY(0); opacity: .35; } 40% { transform: translateY(-5px); opacity: 1; } }
+
+/* ---------- mic button: red, black border, hard shadow that moves on press (as in ui.py) ---------- */
+.controls { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 12px; }
+.mic, .replay { display: inline-flex; align-items: center; gap: .5rem; font: 700 1rem/1 var(--body); cursor: pointer;
+  background: var(--red); color: var(--white); border: 2px solid var(--ink); border-radius: 14px;
+  box-shadow: 4px 4px 0 var(--ink); padding: .7rem 1.3rem; transition: transform .08s ease, box-shadow .08s ease; }
+.mic:hover, .replay:hover { transform: translate(2px, 2px); box-shadow: 2px 2px 0 var(--ink); }
+.mic:active, .replay:active { transform: translate(4px, 4px); box-shadow: 0 0 0 var(--ink); }
+.mic:focus-visible, .replay:focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; }
+.mic:disabled { background: var(--grey); color: #777; box-shadow: none; transform: none; cursor: default; }
+.replay { background: var(--white); color: var(--ink); font-size: .9rem; padding: .5rem 1rem; }
+.icon-stop { display: none; }
+.call[data-phase="listening"] .mic { background: var(--ink); }
+.call[data-phase="listening"] .icon-stop { display: block; }
+.call[data-phase="listening"] .icon-mic { display: none; }
+.status { margin: 2px 0 0; min-height: 1.2em; font-size: .88rem; font-weight: 600; text-align: center; color: var(--ink); }
+.status.warn { background: var(--bubble); border: 2px solid var(--ink); border-radius: 14px; padding: .4rem .75rem; }
+.status:empty { display: none; }
+.consent { margin: 2px 0 0; font-size: .76rem; color: var(--muted); text-align: center; }
+
+/* ---------- narrow screens: stack the sides, the line turns horizontal ---------- */
+@media (max-width: 560px) {
+  :root { --av: 84px; }
+  .call { padding: 10px 12px; }
+  .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 2px auto; gap: 10px; }
+  .divider { height: 2px; width: 100%; }
+  .caption { min-height: 3.2em; max-height: 7em; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side .ring, .side .halo, .dots i { animation: none !important; }
+}
