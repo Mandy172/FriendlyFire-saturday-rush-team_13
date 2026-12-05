@@ -3,6 +3,7 @@ import functools
 import inspect
 import json
 import random
+import re
 import sys
 from datetime import date, datetime, timedelta
 from time import sleep as _sleep
@@ -120,7 +121,8 @@ RULES
 - Missing information is never "unsure": a missing date, time, group size, ages or weights must NEVER cause an owner handoff or needs_owner. Ask the customer for it instead.
 - Never say there are no slots, that no time slots are listed, or that availability is unknown, unless check_slots returned no slots in THIS turn. If you have not called check_slots this turn, call it before answering.
 - Availability: places are held by other customers' pending enquiries and this changes during the day. Only quote availability from a check_slots call made in the CURRENT turn; never reuse numbers from earlier in the conversation. The only availability number you may use is "remaining" (not capacity, booked or held). Pass the customer's phone to check_slots as exclude_phone.
-- Never judge age/weight limits yourself. save_enquiry checks every person's age and weight against the limits, and the remaining places, itself and refuses if anything fails. Use check_rules only if the customer asks whether someone can join without booking.
+- Start your reply from the verdict_text returned by check_rules. Never contradict it.
+- Never judge age/weight limits yourself. save_enquiry checks every person's age and weight against the limits, and the remaining places, itself and refuses if anything fails. Use check_rules whenever the customer asks whether someone can join without booking (e.g. "can my 12-year-old do rafting?"). Never say a customer can do an activity until age, weight and group size have all been checked.
 - Weights: only ask for them when the customer wants to book AND the activity has a weight limit (min_weight_kg or max_weight_kg is not null). Never ask for weight for activities without a weight limit, or for general questions.
 - "Everyone meets the limits" is not enough: still ask for each person's actual age (and weight, for activities with a weight limit). Never treat the rules as met on the customer's word alone.
 - BOOKING (one round): once you have the chosen date and time, the group size, and every person's age (and weight where the activity has a weight limit), call save_enquiry (with "ages" and "weights_kg", one entry per person, same order) AND save_customer_memory together in the SAME round. Do NOT call check_rules or check_slots first: save_enquiry re-checks rules and availability atomically.
@@ -238,27 +240,142 @@ def _range_text(lo, hi, unit):
     return f"{lo if lo is not None else 'no minimum'} to {hi if hi is not None else 'no maximum'} {unit}"
 
 
-def check_rules(activity_id: str, ages: list[int], group_size: int, weights_kg: Optional[list[float]] = None) -> dict:
-    """Check every person in a group against an activity's age and weight limits, and check the group size.
-    Use this only when the customer asks whether someone can join WITHOUT booking yet. When booking, do not call
-    it: pass ages and weights to save_enquiry, which runs exactly the same check itself.
+def check_rules(activity_id: str, ages: list[int], group_size: Optional[int] = None,
+                weights_kg: Optional[list[float]] = None) -> dict:
+    """Check whether someone can do an activity: every person's age and weight against the activity's limits, and
+    the group size. Call this whenever the customer asks whether someone (e.g. their child) can do an activity
+    without booking yet. When booking, do not call it: save_enquiry runs exactly the same check itself.
 
     Args:
         activity_id: Activity id from the data, e.g. "rafting", "kayaking", "zipline", "camping".
-        ages: Age in years of each person, one entry per person, e.g. [18, 19, 20, 21].
-        group_size: Number of people in the group.
-        weights_kg: Optional. Weight in kg of each person, in the same order as ages, e.g. [50, 65, 70, 50].
-            Leave out if the customer has not given weights.
+        ages: Age in years of each person, one entry per person, e.g. [12]. Empty list if not given.
+        group_size: Optional. Number of people in the group. Leave out if the customer has not said.
+        weights_kg: Optional. Weight in kg of each person, in the same order as ages. Leave out if not given.
 
     Returns:
-        Per-person results, the people who fail and why, missing_info (ages/weights still to ask for), and
-        rules_satisfied / needs_owner. needs_owner is true only if someone fails a limit or the group is 10 or more.
-        Missing ages or weights never set needs_owner: ask the customer for them instead.
+        verdict ("yes", "no", "incomplete" or "owner"), allowed (true / false / null while something is missing),
+        verdict_text and follow_up: START YOUR REPLY FROM verdict_text and never contradict it. Also per-person
+        results, failing_people, missing_info and needs_owner.
     """
     activity = _find_activity(activity_id)
     if activity is None:
         return _unknown_activity(activity_id)
-    return _evaluate_rules(activity, ages, group_size, weights_kg)
+    ages = [a for a in (ages or []) if a is not None]
+    weights = [w for w in (weights_kg or []) if w is not None]
+    size_given = bool(group_size) and group_size >= 1
+    size = group_size if size_given else max(len(ages), len(weights), 1)
+    result = _evaluate_rules(activity, ages, size, weights)
+    result.update(_rules_verdict(activity, result, ages, weights, size_given))
+    if not size_given:
+        result["group_size"] = None
+    return result
+
+
+# ---------- verdicts: every number comes from the activity data ----------
+
+def _join(items):
+    items = list(items)
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1] if items else ""
+
+
+def _num(x):
+    return f"{x:g}" if isinstance(x, float) else str(x)
+
+
+def _age_limit_text(a):
+    lo, hi = a["min_age"] if a["min_age"] else None, a["max_age"]
+    if lo is not None and hi is not None:
+        return f"ages {lo} to {hi}"
+    if lo is not None:
+        return f"minimum age {lo}"
+    return f"maximum age {hi}" if hi is not None else ""
+
+
+def _weight_limit_text(a):
+    lo, hi = a["min_weight_kg"], a["max_weight_kg"]
+    if lo is not None and hi is not None:
+        return f"{_num(lo)} to {_num(hi)} kg"
+    if lo is not None:
+        return f"at least {_num(lo)} kg"
+    return f"up to {_num(hi)} kg" if hi is not None else ""
+
+
+def _limits_text(a):
+    parts = [p for p in (_age_limit_text(a), _weight_limit_text(a)) if p]
+    return ", ".join(parts) if parts else "no age or weight limits"
+
+
+def _subject(person, group_size):
+    if group_size == 1:
+        return "your child" if person["age"] is not None and person["age"] < 18 else "this person"
+    return f"person {person['person']}"
+
+
+def _failure_clauses(activity, person, group_size):
+    name, who = activity["name"], _subject(person, group_size)
+    age, weight = person["age"], person["weight_kg"]
+    min_age, max_age = activity["min_age"], activity["max_age"]
+    min_w, max_w = activity["min_weight_kg"], activity["max_weight_kg"]
+    clauses = []
+    if age is not None and min_age and age < min_age:
+        clauses.append(f"{name} needs a minimum age of {min_age}, and {who} is {_num(age)}")
+    if age is not None and max_age is not None and age > max_age:
+        clauses.append(f"{name} has a maximum age of {max_age}, and {who} is {_num(age)}")
+    if weight is not None and min_w is not None and weight < min_w:
+        clauses.append(f"{name} needs a minimum weight of {_num(min_w)} kg, and {who} weighs {_num(weight)} kg")
+    if weight is not None and max_w is not None and weight > max_w:
+        clauses.append(f"{name} has a maximum weight of {_num(max_w)} kg, and {who} weighs {_num(weight)} kg")
+    return clauses
+
+
+def _alternatives_text(activity, ages, weights):
+    """Other activities whose limits fit what the customer has told us so far (from the data)."""
+    size = max(len(ages), len(weights), 1)
+    fits = [a for a in DATA["activities"]
+            if a["id"] != activity["id"] and not _evaluate_rules(a, ages, size, weights)["failing_people"]]
+    if not fits:
+        return "If you'd like, I can pass an exception request to the owner."
+    def short(a):
+        name = re.sub(r"\s*\(.*\)\s*$", "", a["name"])
+        return f"{name} (from age {a['min_age']})" if a["min_age"] else f"{name} (all ages)"
+    return (f"{_join(short(a) for a in fits)} {'fits' if len(fits) == 1 else 'fit'} what you've told me. "
+            f"Shall I check dates for {'it' if len(fits) == 1 else 'one of those'}?")
+
+
+def _rules_verdict(activity, result, ages, weights, size_given):
+    name, size = activity["name"], result["group_size"]
+    if result["failing_people"]:
+        clauses = [c for p in result["failing_people"] for c in _failure_clauses(activity, p, size)]
+        text = "No. " + "; ".join(clauses) + ". Exceptions are decided by the owner."
+        return {"verdict": "no", "allowed": False, "verdict_text": text,
+                "follow_up": _alternatives_text(activity, ages, weights)}
+    has_age = bool(activity["min_age"]) or activity["max_age"] is not None
+    has_weight = activity["min_weight_kg"] is not None or activity["max_weight_kg"] is not None
+    missing = []
+    if has_age and len(ages) < size:
+        missing.append(f"each person's age ({name}: {_age_limit_text(activity)})")
+    if has_weight and len(weights) < size:
+        missing.append(f"each person's weight ({name} allows {_weight_limit_text(activity)})")
+    if not size_given:
+        missing.append("your group size")
+    if missing:
+        given = []
+        if ages:
+            given.append(("age " if len(ages) == 1 else "ages ") + _join(_num(a) for a in ages))
+        if weights:
+            given.append(("weight " if len(weights) == 1 else "weights ") + _join(f"{_num(w)} kg" for w in weights))
+        start = (f"So far so good: {' and '.join(given)} {'is' if len(ages) + len(weights) == 1 else 'are'} fine for "
+                 f"{name} ({_limits_text(activity)}). " if given else f"I can't say yet whether {name} is possible. ")
+        return {"verdict": "incomplete", "allowed": None,
+                "verdict_text": start + f"Before I can say yes, I still need {_join(missing)}.", "follow_up": ""}
+    if size >= 10:
+        return {"verdict": "owner", "allowed": None, "follow_up": "",
+                "verdict_text": (f"Everyone fits {name}'s limits ({_limits_text(activity)}), but groups of 10 or more "
+                                 "are confirmed by the owner on WhatsApp.")}
+    return {"verdict": "yes", "allowed": True, "follow_up": "",
+            "verdict_text": (f"Yes, this is allowed on the rules I can see: "
+                             f"{'this person fits' if size == 1 else f'everyone in your group of {size} fits'} "
+                             f"{name}'s limits ({_limits_text(activity)}). Places depend on the date you pick.")}
 
 
 def _evaluate_rules(activity, ages, group_size, weights_kg):
@@ -698,20 +815,70 @@ def bind_tools_to_customer(tools, customer):
 
 
 NO_REPLY_SENT = "(no reply sent)"
-# Tools that write an enquiry row; their results carry "enquiry_id" and "action".
-ENQUIRY_TOOLS = ("save_enquiry", "request_owner_action")
+# Tools whose results this turn are recorded: enquiry writers (results carry "enquiry_id" and "action") and
+# check_rules (its verdict is enforced on the final reply by guard_reply).
+ENQUIRY_TOOLS = ("save_enquiry", "request_owner_action", "check_rules")
 
 
 class TurnLog:
-    """Per customer message: the enquiries tools wrote, so the final reply can be stored on them afterwards."""
+    """Per customer message: what the tools did, so the final reply can be checked and stored afterwards."""
 
     def __init__(self):
         self.touched = {}  # enquiry_id -> True if created or changed during this turn (False: "unchanged" repeat)
+        self.rules = []  # every check_rules result this turn
+        self.saved_enquiry = False  # save_enquiry saved this turn (it enforces the rules itself)
 
-    def record(self, result):
+    def record(self, result, tool_name=None):
+        if tool_name == "check_rules":
+            if isinstance(result, dict) and result.get("verdict"):
+                self.rules.append(result)
+            return
         if isinstance(result, dict) and result.get("saved") and result.get("enquiry_id"):
             changed = result.get("action") != "unchanged"
             self.touched[result["enquiry_id"]] = self.touched.get(result["enquiry_id"], False) or changed
+            if tool_name == "save_enquiry":
+                self.saved_enquiry = True
+
+
+# Phrases that claim someone may do an activity.
+CLAIM_RE = re.compile(r"\b(can (do|join|go|try|ride|take part|participate)|could (do|join|go|try)|(would|will) be able to"
+                      r"|(is|are) (allowed|eligible|old enough|fine to)|meets? the (age|weight)|good to go)\b", re.I)
+# Words that show the claim is about a particular person (an age or a child).
+PERSON_RE = re.compile(r"\b(\d{1,2})[- ]?(year|yr)s?\b|\b(kid|kids|child|children|son|daughter|teen|teenager|age|aged)\b", re.I)
+
+
+def _starts_with(reply, word):
+    return re.match(rf"{word}\b", re.sub(r"^[^A-Za-z0-9]+", "", reply or ""), re.I) is not None
+
+
+def guard_reply(reply, turn):
+    """Enforce check_rules verdicts on the model's final reply. Returns (reply, reason or None).
+    - Any "no" verdict this turn: the reply must start with "No", else it becomes verdict_text + follow_up.
+    - "incomplete" / "owner": the reply must not start with "Yes" or claim the person can do it, else it becomes
+      verdict_text (which asks for what is missing).
+    - No check_rules this turn: a claim that a specific person (an age, a child) can do an activity with limits is
+      replaced by a request for their age, weight and group size."""
+    if turn.rules:
+        refused = [r for r in turn.rules if r["verdict"] == "no"]
+        if refused:
+            if _starts_with(reply, "no"):
+                return reply, None
+            return " ".join([r["verdict_text"] for r in refused] + [refused[0]["follow_up"]]).strip(), "not allowed"
+        unsure = [r for r in turn.rules if r["verdict"] in ("incomplete", "owner")]
+        if unsure and (_starts_with(reply, "yes") or CLAIM_RE.search(reply)):
+            return " ".join(r["verdict_text"] for r in unsure), "not fully checked"
+        return reply, None
+    if turn.saved_enquiry or not (CLAIM_RE.search(reply) and PERSON_RE.search(reply)):
+        return reply, None
+    lowered = reply.lower()
+    mentioned = [a for a in DATA["activities"]
+                 if (a["name"].lower() in lowered or re.search(rf"\b{re.escape(a['id'])}", lowered))
+                 and _limits_text(a) != "no age or weight limits"]
+    if not mentioned:
+        return reply, None
+    needs = _join(f"{a['name']}: {_limits_text(a)}" for a in mentioned)
+    return (f"Before I can say yes, I need each person's age and weight, and your group size ({needs}). "
+            "Could you tell me those?"), "claim without a rules check"
 
 
 def track_enquiry_tools(tools, turn):
@@ -727,7 +894,7 @@ def track_enquiry_tools(tools, turn):
             @functools.wraps(tool)
             def wrapper(*args, **kwargs):
                 result = tool(*args, **kwargs)
-                turn.record(result)
+                turn.record(result, tool.__name__)
                 return result
             return wrapper
         tracked.append(make())
@@ -812,6 +979,11 @@ def get_reply(history, client=None, sleep=_sleep, customer=None):
             reply = response.text
         except Exception as e:
             _log(f"Could not read the reply text: {type(e).__name__}: {e}")
+    if reply:
+        guarded, why = guard_reply(reply, turn)
+        if why:
+            _log(f"Reply rewritten by the rules guard ({why}). Model said: {reply!r}")
+            reply = guarded
     # The rows were saved during the tool calls, before this reply existed: store it on them now.
     _store_bot_reply(turn, reply)
     if reply:
