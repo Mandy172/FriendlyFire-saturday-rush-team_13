@@ -14,7 +14,12 @@ import db
 
 # Primary model first, then fallbacks. Add fallback model names here later.
 MODELS = ["gemini-3.5-flash-lite"]
-RETRY_WAITS_SECONDS = (1, 2, 4)  # waits before retry 1, 2 and 3 on each model (plus a little jitter)
+# Waits before retry 1, 2 and 3 on each model (plus a little jitter), by error type.
+RETRY_WAITS_SECONDS = {
+    "unavailable": (1, 2, 4),     # 503 / UNAVAILABLE: short overload, clears quickly
+    "rate_limited": (5, 10, 20),  # 429: per-minute limits reset after a minute, so wait longer
+}
+MAX_RETRIES = 3
 BUSY_MESSAGE = "We're getting a lot of messages right now. Please send that again in a few seconds."
 ERROR_MESSAGE = "Sorry, something went wrong on our side. Please try again in a moment."
 
@@ -75,13 +80,14 @@ DATES
 - If the customer says "today", "tomorrow" or a weekday, call check_slots without a date and use its "today" / "tomorrow" entries and the weekday of each date. If that day has no slots (has_slots false, or no date with that weekday in the results), say clearly there are no slots on that day and offer the next dates that do, with their labels. If a weekday could mean more than one date, ask which date they mean.
 
 ORDER OF QUESTIONS (after name and phone)
-- As soon as the customer names an activity, call check_slots for it straight away: with no date if they have not given one. Offer the upcoming dates and times that have places left ("remaining" above 0).
+- Call check_slots only when the customer asks about dates, times or availability, or clearly wants to book (e.g. "I want rafting", "can we go Saturday"). Then call it straight away, with no date if they have not given one, and offer the upcoming dates and times that have places left ("remaining" above 0).
+- Information-only questions (price, duration, age/weight limits, safety notes, what to bring, policies): answer from the DATA below WITHOUT calling any tool.
 - Then ask, in this order: 1) the date or slot, 2) the group size, 3) ages, and weights if the activity has a weight limit. Do NOT ask for ages or weights before the date/slot and group size, even if the customer volunteers names or other details first (keep any details they gave).
-- If the group size changes during the conversation (e.g. 4 becomes 2), always use the latest number, mention the change ("Got it, 2 people now"), and re-check slots and rules with it.
+- If the group size changes during the conversation (e.g. 4 becomes 2), always use the latest number, mention the change ("Got it, 2 people now"), and use it in the next save_enquiry.
 
 CUSTOMER MEMORY
 - After each enquiry or change, call save_customer_memory with the full latest details (name, last activity, date, group size, short notes such as "prefers morning slots, brings a 12-year-old"). Keep earlier notes that are still true.
-- If the customer changes their mind (activity, date, time, group size, name), treat the new value as the truth, call check_slots / check_rules again where relevant, save it, and tell them clearly that their record was updated.
+- If the customer changes their mind (activity, date, time, group size, name), treat the new value as the truth, call save_enquiry again with the new details (and check_slots if they ask what is available), and tell them clearly that their record was updated.
 
 RULES
 - Only state prices, durations, age/weight limits, safety notes and policies that appear in the DATA below. Never invent or estimate them.
@@ -90,19 +96,17 @@ RULES
 - Missing information is never "unsure": a missing date, time, group size, ages or weights must NEVER cause an owner handoff or needs_owner. Ask the customer for it instead.
 - Never say there are no slots, that no time slots are listed, or that availability is unknown, unless check_slots returned no slots in THIS turn. If you have not called check_slots this turn, call it before answering.
 - Availability: places are held by other customers' pending enquiries and this changes during the day. Only quote availability from a check_slots call made in the CURRENT turn; never reuse numbers from earlier in the conversation. The only availability number you may use is "remaining" (not capacity, booked or held). Once you have the customer's phone, pass it to check_slots as exclude_phone.
-- When a customer gives ages, weights or a group size, call check_rules instead of judging the limits yourself. Pass EVERY person's age in "ages" and, if given, every weight in "weights_kg" (same order) in ONE call. Do not call it once per person. If you need the date, ages or group size, ask for them.
+- Never judge age/weight limits yourself. save_enquiry checks every person's age and weight against the limits, and the remaining places, itself and refuses if anything fails. Use check_rules only if the customer asks whether someone can join without booking.
 - Weights: only ask for them when the customer wants to book AND the activity has a weight limit (min_weight_kg or max_weight_kg is not null). Never ask for weight for activities without a weight limit, or for general questions.
-- If check_rules returns rules_satisfied true, everyone passed: treat the age, weight and group rules as satisfied and do NOT set needs_owner for them.
-- If check_rules lists failing_people, tell the customer which person fails and why, and say the owner will confirm on WhatsApp.
-- If check_rules lists missing_info, ask the customer for the missing ages or weights. Missing ages or weights are not, by themselves, a reason for needs_owner: first just ask.
-- "Everyone meets the limits" is not enough. If the customer says the whole group is within the age/weight limits but does not give the actual numbers, still ask for each person's age (and weight, for activities with a weight limit) and run check_rules on the numbers. Never treat the rules as satisfied on the customer's word alone.
-- Only if the customer explicitly refuses to give ages/weights after you have asked (not merely leaves them out; then ask again), you may pass the enquiry to the owner: call save_enquiry with needs_owner true and state in "summary" that the ages and/or weights were not provided (e.g. "Ages and weights not provided; customer says all within limits."). Tell the customer the owner will confirm on WhatsApp. Never say the group meets the limits.
-- Slot too small: if the group is larger than a slot's "remaining" places (from check_rules' group size and check_slots), do NOT call save_enquiry. Tell the customer exactly how many places remain in that slot, offer the other slots from check_slots that have enough remaining places for the whole group (check other dates too if none fit that day), and ask them to choose. Only save once they pick a slot that fits the whole group, or they explicitly ask the owner to arrange something (then set needs_owner true and say so in "summary").
-- Saving enquiries: you must have the customer's name and phone number before calling save_enquiry.
-  Call save_enquiry once the customer has decided on a slot with enough remaining places for the whole group, or as soon as something needs the owner (but never just because a slot is too small; see "Slot too small"). If they later change the group size, time or details for the same activity and date, call save_enquiry again: it updates their existing enquiry instead of creating a duplicate.
-  Set needs_owner to true for refunds, safety or medical questions, weather, discounts, complaints, and anything you could not confirm from the DATA or a tool.
-  For age, weight and group size, use check_rules' needs_owner value: it is true only if someone fails a limit or the group is 10 or more. Missing date, time, ages or weights are not a reason for needs_owner (ask instead); the only exception is an explicit refusal to give ages/weights (see above). If check_rules returned rules_satisfied true, those rules are NOT a reason for needs_owner.
-  If save_enquiry returns saved false, nothing was saved (the places may have just been taken by someone else): apologise briefly, give the real number of places left from its error, offer the slots in slots_that_fit, and do NOT retry the same save.
+- "Everyone meets the limits" is not enough: still ask for each person's actual age (and weight, for activities with a weight limit). Never treat the rules as met on the customer's word alone.
+- BOOKING (one round): once you have the customer's name and phone, the chosen date and time, the group size, and every person's age (and weight where the activity has a weight limit), call save_enquiry (with "ages" and "weights_kg", one entry per person, same order) AND save_customer_memory together in the SAME round. Do NOT call check_rules or check_slots first: save_enquiry re-checks rules and availability atomically.
+- If save_enquiry returns saved false, nothing was written. Do not retry the same save. Follow its "reason":
+  "rules": tell the customer which person is outside the limits and why. Only if the customer then explicitly asks the owner to arrange an exception, call save_enquiry again with needs_owner true (nothing is held; the owner sees who and why).
+  "missing_info": ask the customer for the missing ages and weights, then save again. Missing details are never a reason for needs_owner.
+  "capacity": apologise briefly, give the real number of places left from the error, offer the slots in slots_that_fit, and save again only when they pick a slot that fits, or they explicitly ask the owner to arrange it (needs_owner true).
+- Only if the customer explicitly refuses to give ages/weights after you have asked (not merely leaves them out; then ask again), you may pass the enquiry to the owner: call save_enquiry with needs_owner true and state in "summary" that the ages and/or weights were not provided. Tell the customer the owner will confirm on WhatsApp. Never say the group meets the limits.
+- Saving enquiries: you must have the customer's name and phone number before calling save_enquiry. If they later change the group size, time or details for the same activity and date, call save_enquiry again: it updates their existing enquiry instead of creating a duplicate.
+  Set needs_owner to true only for refunds, safety or medical questions, weather, discounts, complaints, an explicit request for the owner to arrange an exception, an explicit refusal to give ages/weights, and anything you could not confirm from the DATA or a tool. Groups of 10 or more are sent to the owner automatically.
   In "promised", write exactly what you told the customer.
 - Holds, not bookings: places are only held provisionally until the owner confirms. Never say "booked" or "confirmed". When save_enquiry returns a hold, say exactly: "I've held N places for you at <time> on <date>. The owner will confirm on WhatsApp." When it returns hold 0, say you have passed the enquiry to the owner, who will reply on WhatsApp, and do not say any places are held.
 - Be short, friendly and clear. Prices are in INR.
@@ -139,9 +143,10 @@ def _slot_rows(activity_id, slots, exclude_phone, slot_date):
 
 
 def check_slots(activity_id: str, date: Optional[str] = None, exclude_phone: Optional[str] = None) -> dict:
-    """Look up live availability for an activity, with date labels. Call this as soon as the customer names an
-    activity, even if they have not given a date, and again in the current turn before saying anything about
+    """Look up live availability for an activity, with date labels. Call this only when the customer asks about
+    dates, times or availability, or clearly wants to book (no date needed), and before saying anything about
     availability. Also call it (without a date) whenever the customer says "today", "tomorrow" or a weekday.
+    Do not call it for information-only questions such as price or duration.
 
     Args:
         activity_id: Activity id from the data, e.g. "rafting", "kayaking", "zipline", "camping".
@@ -203,8 +208,8 @@ def _range_text(lo, hi, unit):
 
 def check_rules(activity_id: str, ages: list[int], group_size: int, weights_kg: Optional[list[float]] = None) -> dict:
     """Check every person in a group against an activity's age and weight limits, and check the group size.
-    Call this ONCE with everyone's ages (and weights, if given) whenever a customer gives ages, weights or a
-    group size, or asks if someone can join.
+    Use this only when the customer asks whether someone can join WITHOUT booking yet. When booking, do not call
+    it: pass ages and weights to save_enquiry, which runs exactly the same check itself.
 
     Args:
         activity_id: Activity id from the data, e.g. "rafting", "kayaking", "zipline", "camping".
@@ -221,7 +226,12 @@ def check_rules(activity_id: str, ages: list[int], group_size: int, weights_kg: 
     activity = _find_activity(activity_id)
     if activity is None:
         return _unknown_activity(activity_id)
+    return _evaluate_rules(activity, ages, group_size, weights_kg)
 
+
+def _evaluate_rules(activity, ages, group_size, weights_kg):
+    """The one rules check, shared by check_rules and save_enquiry."""
+    activity_id = activity["id"]
     ages = list(ages or [])
     weights = list(weights_kg or [])
     min_age, max_age = activity["min_age"], activity["max_age"]
@@ -327,9 +337,13 @@ def save_enquiry(
     summary: str,
     promised: str,
     needs_owner: bool,
+    ages: Optional[list[int]] = None,
+    weights_kg: Optional[list[float]] = None,
 ) -> dict:
-    """Save the customer's enquiry and, if it fits, hold the places until the owner confirms. Call after you have
-    the customer's name and phone, when they have chosen a slot that fits, or when something needs the owner.
+    """Save the customer's enquiry and, if it passes the rules and fits, hold the places until the owner confirms.
+    Pass everyone's ages and weights: this function checks the age/weight limits and the remaining places itself,
+    atomically, and refuses (writing nothing) if someone is outside a limit, ages/weights are missing for an
+    activity with limits, or the group does not fit. Do not call check_rules first.
     Calling again for the same phone, activity and date updates their existing enquiry (time, group size, hold).
 
     Args:
@@ -341,13 +355,16 @@ def save_enquiry(
         group_size: Number of people.
         summary: Short summary of what the customer asked for.
         promised: What you told the customer, including any prices, slots or limits you stated.
-        needs_owner: True for refunds, safety or medical questions, weather, discounts, exceptions to limits,
-            groups of 10 or more, complaints, the customer explicitly asking the owner to arrange something,
-            or anything you could not confirm from the data or tools.
+        needs_owner: True for refunds, safety or medical questions, weather, discounts, complaints, the customer
+            explicitly asking the owner to arrange an exception (to a limit or to the places left), or anything you
+            could not confirm from the data or tools. Saves as needs_owner with no places held.
+        ages: Age in years of each person, e.g. [18, 19, 20, 21]. Required for activities with an age limit.
+        weights_kg: Weight in kg of each person, same order as ages. Required for activities with a weight limit.
 
     Returns:
-        saved true/false. If false, nothing was written: the error says how many places are really left and
-        slots_that_fit lists alternatives. If true: status and hold (places held for this customer).
+        saved true/false. If false, nothing was written and "reason" is "rules", "missing_info" or "capacity":
+        follow the error message (failing_people / missing_info / slots_that_fit explain why).
+        If true: status and hold (places held for this customer).
     """
     phone = db.normalize_phone(phone)
     if not phone:
@@ -366,10 +383,46 @@ def save_enquiry(
         avail = db.slot_availability(activity, slot, own_id, conn) if slot is not None else None
         fits = avail is not None and 1 <= group_size <= avail["remaining"]
 
+        # Rules, in the same transaction. Refuse unless the customer asked the owner to arrange an exception.
+        activity_data = _find_activity(activity)
+        rules = _evaluate_rules(activity_data, ages, group_size, weights_kg) if activity_data else None
+        failing = rules["failing_people"] if rules else []
+        missing = rules["missing_info"] if rules else []
+        if failing and not needs_owner:
+            return {
+                "saved": False,
+                "reason": "rules",
+                "error": (
+                    "Not saved: " + " ".join(f"Person {p['person']}: " + " ".join(p["reasons"]) for p in failing)
+                    + " Tell the customer which person is outside the limits and why. Do not retry this same save."
+                    " Only if the customer explicitly asks the owner to arrange an exception, call save_enquiry"
+                    " again with needs_owner true."
+                ),
+                "failing_people": failing,
+            }
+        if missing and not needs_owner:
+            return {
+                "saved": False,
+                "reason": "missing_info",
+                "error": "Not saved: ask the customer for ages and weights. " + " ".join(missing),
+                "missing_info": missing,
+            }
+
+        # What the owner must look at when the customer asked for an exception (needs_owner, nothing held).
+        owner_flags = []
+        if needs_owner:
+            owner_flags += [f"exception requested: person {p['person']} (age {p['age']}, weight {p['weight_kg']} kg): "
+                            + " ".join(p["reasons"]) for p in failing]
+            owner_flags += [f"not provided: {m}" for m in missing]
+            if avail is not None and group_size >= 1 and not fits:
+                owner_flags.append(f"exception requested: group of {group_size} but only "
+                                   f"{_places(avail['remaining'])} left at {slot['time']} on {date}")
+
         if avail is not None and group_size >= 1 and not fits and not needs_owner:
             remaining = avail["remaining"]
             return {
                 "saved": False,
+                "reason": "capacity",
                 "error": (
                     f"Not saved: the {slot['time']} slot on {date} has {_places(remaining)} left, but the group is "
                     f"{group_size}. Apologise briefly, tell the customer exactly how many places are left, and offer "
@@ -391,6 +444,7 @@ def save_enquiry(
             enquiry_id = db.insert_enquiry(
                 customer_name=customer_name, phone=phone, activity=activity, date=date, time=time,
                 group_size=group_size, summary=summary, promised=promised, status=status, hold=hold, conn=conn,
+                owner_note="\n".join(owner_flags) or None,
             )
             action, changes = "created", []
         else:
@@ -407,12 +461,13 @@ def save_enquiry(
             text_changed = (existing["customer_name"], existing["summary"], existing["promised"]) != (
                 customer_name, summary, promised)
             enquiry_id = existing["id"]
-            if not changes and not text_changed:
+            new_flags = [f for f in owner_flags if f not in (existing["owner_note"] or "")]
+            if not changes and not text_changed and not new_flags:
                 action = "unchanged"  # exact repeat (e.g. a retried model call): write nothing
             else:
                 owner_note = existing["owner_note"]
-                if changes:  # only real slot/group/hold/status changes go into the owner's note
-                    line = f"{datetime.now():%Y-%m-%d %H:%M} updated: " + ", ".join(changes)
+                # only real slot/group/hold/status changes and new exception flags go into the owner's note
+                for line in ([f"{datetime.now():%Y-%m-%d %H:%M} updated: " + ", ".join(changes)] if changes else []) + new_flags:
                     owner_note = f"{owner_note}\n{line}" if owner_note else line
                 db.update_enquiry(
                     existing["id"], customer_name=customer_name, time=time, group_size=group_size, summary=summary,
@@ -490,35 +545,83 @@ def _log(text):
     print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {text}", file=sys.stderr, flush=True)
 
 
-def _is_retryable(error):
+def _retry_kind(error):
+    """'rate_limited' for 429, 'unavailable' for 503 / UNAVAILABLE, None if the error should not be retried."""
     code = getattr(error, "code", None)
     status = str(getattr(error, "status", "") or "")
-    return code in (429, 503) or "UNAVAILABLE" in status or "UNAVAILABLE" in str(error)
+    if code == 429:
+        return "rate_limited"
+    if code == 503 or "UNAVAILABLE" in status or "UNAVAILABLE" in str(error):
+        return "unavailable"
+    return None
 
 
-def generate_with_retry(client, contents, config, models=None, sleep=_sleep):
-    """Try each model in order. On 503 / 429 / UNAVAILABLE retry the same model up to 3 times (waits ~1s, 2s, 4s),
-    then move to the next model. Returns the response, or None if every model stayed busy.
+class RequestCounter:
+    """Counts Gemini HTTP requests for one customer message: every tool-call round trip and every retry.
+    `http` is counted by an httpx request hook on the real client; `calls` counts generate_content attempts
+    (used only when a client without the hook is passed in, e.g. a test double)."""
+
+    def __init__(self):
+        self.http = 0
+        self.calls = 0
+        self.hooked = False
+
+    def on_request(self, request):
+        self.http += 1
+
+    @property
+    def total(self):
+        return self.http if self.hooked else self.calls
+
+
+def make_client(counter, client_args=None):
+    """Gemini client whose every HTTP request is counted. The SDK's own retries are off by default
+    (retry_options=None), so each counted request is one real request."""
+    args = dict(client_args or {})
+    args["event_hooks"] = {"request": [counter.on_request]}
+    counter.hooked = True
+    return genai.Client(api_key=st.secrets["GEMINI_API_KEY"], http_options=types.HttpOptions(client_args=args))
+
+
+def _tools_used(response):
+    """Tool names the model called during this message, in order (from the SDK's automatic function calling)."""
+    names = []
+    for content in getattr(response, "automatic_function_calling_history", None) or []:
+        for part in content.parts or []:
+            if part.function_call:
+                names.append(part.function_call.name)
+    return names
+
+
+def generate_with_retry(client, contents, config, models=None, sleep=_sleep, counter=None):
+    """Try each model in order. On 503 / UNAVAILABLE retry the same model up to 3 times (waits ~1s, 2s, 4s); on 429
+    wait ~5s, 10s, 20s instead (the wait for each retry follows the error just received). Then move to the next model. Returns the response, or None if every model stayed busy.
     Other errors are raised. A retry re-runs the whole exchange, tool calls included, so every tool must be safe
     to repeat: save_enquiry is idempotent per phone + activity + date."""
     for model in models or MODELS:
-        for attempt in range(len(RETRY_WAITS_SECONDS) + 1):
+        for attempt in range(MAX_RETRIES + 1):
             try:
+                if counter is not None:
+                    counter.calls += 1
                 return client.models.generate_content(model=model, contents=contents, config=config)
             except Exception as e:
-                if not _is_retryable(e):
+                kind = _retry_kind(e)
+                if kind is None:
                     raise
-                _log(f"Gemini {model} attempt {attempt + 1} failed: {type(e).__name__}: {e}")
-                if attempt < len(RETRY_WAITS_SECONDS):
-                    sleep(RETRY_WAITS_SECONDS[attempt] + random.uniform(0, 0.3))
-        _log(f"Gemini {model}: still failing after {len(RETRY_WAITS_SECONDS)} retries; trying next model if any")
+                _log(f"Gemini {model} attempt {attempt + 1} failed ({kind}): {type(e).__name__}: {e}")
+                if attempt < MAX_RETRIES:
+                    sleep(RETRY_WAITS_SECONDS[kind][attempt] + random.uniform(0, 0.3))
+        _log(f"Gemini {model}: still failing after {MAX_RETRIES} retries; trying next model if any")
     return None
 
 
 def get_reply(history, client=None, sleep=_sleep):
-    """Send the full chat history to Gemini and return the reply text. Never returns raw error text."""
+    """Send the full chat history to Gemini and return the reply text. Never returns raw error text.
+    Logs "model requests this turn: N" to the terminal for every customer message."""
+    counter = RequestCounter()
+    response = None
     try:
-        client = client or genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+        client = client or make_client(counter)
         contents = [
             types.Content(
                 role="user" if m["role"] == "user" else "model",
@@ -530,10 +633,14 @@ def get_reply(history, client=None, sleep=_sleep):
         # declarations, runs whichever the model asks for, and returns the model's final answer.
         # The prompt is rebuilt per call so "today" is always current.
         config = types.GenerateContentConfig(system_instruction=build_system_prompt(DATA), tools=TOOLS)
-        response = generate_with_retry(client, contents, config, sleep=sleep)
+        response = generate_with_retry(client, contents, config, sleep=sleep, counter=counter)
     except Exception as e:
         _log(f"Chat error (not shown to customer): {type(e).__name__}: {e}")
         return ERROR_MESSAGE
+    finally:
+        _log(f"model requests this turn: {counter.total}")
+        if response is not None:
+            _log(f"  tools called this turn: {', '.join(_tools_used(response)) or 'none'}")
     if response is None:
         return BUSY_MESSAGE
     return response.text or ERROR_MESSAGE
