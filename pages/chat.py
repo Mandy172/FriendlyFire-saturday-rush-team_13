@@ -1,6 +1,8 @@
 """Customer chat. The customer is already logged in: name and phone come from session state, never from the bot."""
 import streamlit as st
 
+import re
+
 import chat_logic as chat
 import db
 import ui
@@ -17,8 +19,18 @@ customer = {"name": st.session_state["name"], "phone": st.session_state["phone"]
 first_name = customer["name"].split()[0]
 
 st.title(ui.accent(ui.display_name(OPERATOR["name"])), anchor=False)
-ui.concept_pill()
+# Same badge style as the concept pill elsewhere, with the fuller note for customers.
+ui.pills(ui.pill("Concept · No payments are taken · All data is made up", "concept"))
 st.caption(OPERATOR["location"])
+
+# The customer's own number as it may appear in a message (spaces, dashes, +91 or 0 prefix allowed).
+PHONE_RE = re.compile(r"(?:\+91[\s-]*|\b0)?" + r"[\s-]*".join(customer["phone"]) + r"\b")
+
+
+def shown(text):
+    """Display only: the customer's number appears as 98XXXXX210. The stored chat and the model keep the full text."""
+    return PHONE_RE.sub(db.mask_phone(customer["phone"]), text or "")
+
 
 SUGGESTIONS = ("What can I book this weekend?", "Is it safe for my kid?", "I want to change my booking")
 
@@ -51,7 +63,7 @@ with st.chat_message("assistant"):
 
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+        st.markdown(shown(message["content"]))
 
 # Empty chat: suggestion buttons that send their text as the customer's message.
 suggested = None
@@ -67,7 +79,7 @@ if prompt := (typed or suggested):
     suggestions.empty()
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
-        st.markdown(prompt)
+        st.markdown(shown(prompt))
 
     with st.chat_message("assistant"):
         try:
@@ -76,6 +88,6 @@ if prompt := (typed or suggested):
         except Exception as e:  # last resort: never crash, never show raw errors to the customer
             chat._log(f"Unexpected chat error: {type(e).__name__}: {e}")
             reply = chat.ERROR_MESSAGE
-        st.markdown(reply)
+        st.markdown(shown(reply))
 
     st.session_state.messages.append({"role": "assistant", "content": reply})

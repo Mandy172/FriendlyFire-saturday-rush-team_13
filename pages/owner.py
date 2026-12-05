@@ -150,6 +150,7 @@ def returning_customers_section():
         return
     table = pd.DataFrame(customers)[["name", "phone", "last_activity", "notes"]]
     table["last_activity"] = table["last_activity"].map(lambda a: activity_name(a) if a else "-")
+    table["phone"] = table["phone"].map(db.mask_phone)  # full number only in an enquiry's Customer details
     st.dataframe(table, hide_index=True, width="stretch", column_config=headers(table.columns))
 
 
@@ -194,6 +195,7 @@ view = df.assign(
     request_kind=df.apply(lambda r: request_label(r) if isinstance(r["request_kind"], str) else "", axis=1),
     activity=df["activity"].map(activity_name),
     created_at=df["created_at"].map(when),
+    phone=df["phone"].map(db.mask_phone),  # full number only in the card's Customer details
 )
 
 
@@ -222,12 +224,14 @@ for r in rows:
         ui.pills(*card_pills, container=info)
         info.markdown(
             f"#{r['id']} · {when(r['created_at'])} · **{holding}**  \n"
-            f"**{r['customer_name'] or '(no name)'}** · {r['phone'] or '(no phone)'} · "
+            f"**{r['customer_name'] or '(no name)'}** · {db.mask_phone(r['phone']) or '(no phone)'} · "
             f"{activity_name(r['activity'])} {r['date'] or ''} {r['time'] or ''} · group {r['group_size'] or '-'}  \n"
             f"Asked: {r['summary'] or '-'}  \n"
             f"Bot said: {r['promised'] or '-'}"
             + (f"  \nNotes: {r['owner_note']}" if r["owner_note"] else "")
         )
+        with info.expander("Customer details"):  # the only place the full number is shown
+            st.markdown(f"**{r['customer_name'] or '(no name)'}**  \nPhone: {r['phone'] or '(no phone)'}")
         with info.form(f"assign-{r['id']}", border=False):
             a_who, a_note, a_save = st.columns([1.3, 3, 0.8], vertical_alignment="bottom")
             current = r["assigned_to"] if r["assigned_to"] in db.ASSIGNEES else "Unassigned"
