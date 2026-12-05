@@ -697,6 +697,56 @@ def bind_tools_to_customer(tools, customer):
     return bound
 
 
+NO_REPLY_SENT = "(no reply sent)"
+# Tools that write an enquiry row; their results carry "enquiry_id" and "action".
+ENQUIRY_TOOLS = ("save_enquiry", "request_owner_action")
+
+
+class TurnLog:
+    """Per customer message: the enquiries tools wrote, so the final reply can be stored on them afterwards."""
+
+    def __init__(self):
+        self.touched = {}  # enquiry_id -> True if created or changed during this turn (False: "unchanged" repeat)
+
+    def record(self, result):
+        if isinstance(result, dict) and result.get("saved") and result.get("enquiry_id"):
+            changed = result.get("action") != "unchanged"
+            self.touched[result["enquiry_id"]] = self.touched.get(result["enquiry_id"], False) or changed
+
+
+def track_enquiry_tools(tools, turn):
+    """Copies of the tools that record every enquiry save_enquiry / request_owner_action wrote this turn.
+    functools.wraps keeps the name, docstring and signature, so Gemini sees the same declarations."""
+    tracked = []
+    for tool in tools:
+        if tool.__name__ not in ENQUIRY_TOOLS:
+            tracked.append(tool)
+            continue
+
+        def make(tool=tool):
+            @functools.wraps(tool)
+            def wrapper(*args, **kwargs):
+                result = tool(*args, **kwargs)
+                turn.record(result)
+                return result
+            return wrapper
+        tracked.append(make())
+    return tracked
+
+
+def _store_bot_reply(turn, reply):
+    """Write the final reply onto every enquiry touched this turn. Without a final reply (503s, fallbacks
+    failed, an error), mark the rows created or changed this turn "(no reply sent)"; an unchanged repeat keeps
+    the reply it already had. Never raises: a failure here must not stop the customer seeing the reply."""
+    try:
+        if reply:
+            db.set_bot_reply(list(turn.touched), reply)
+        else:
+            db.set_bot_reply([i for i, changed in turn.touched.items() if changed], NO_REPLY_SENT)
+    except Exception as e:
+        _log(f"Could not store the bot reply on enquiries {list(turn.touched)}: {type(e).__name__}: {e}")
+
+
 def generate_with_retry(client, contents, config, models=None, sleep=_sleep, counter=None):
     """Try each model in order. The first model gets the full retries: on 503 / UNAVAILABLE up to 3 retries
     (waits ~1s, 2s, 4s), on 429 ~5s, 10s, 20s (each wait follows the error just received). Each fallback model
@@ -729,7 +779,9 @@ def get_reply(history, client=None, sleep=_sleep, customer=None):
     here, in code, so the prompt already has their last request, and every tool uses this phone and name.
     Logs "model requests this turn: N" to the terminal for every customer message."""
     counter = RequestCounter()
+    turn = TurnLog()
     response = None
+    failed = False
     try:
         client = client or make_client(counter)
         contents = [
@@ -745,15 +797,23 @@ def get_reply(history, client=None, sleep=_sleep, customer=None):
         if customer:
             customer = {**customer, "record": db.get_customer(customer["phone"])}
         config = types.GenerateContentConfig(system_instruction=build_system_prompt(DATA, customer),
-                                             tools=bind_tools_to_customer(TOOLS, customer))
+                                             tools=track_enquiry_tools(bind_tools_to_customer(TOOLS, customer), turn))
         response = generate_with_retry(client, contents, config, sleep=sleep, counter=counter)
     except Exception as e:
         _log(f"Chat error (not shown to customer): {type(e).__name__}: {e}")
-        return ERROR_MESSAGE
+        failed = True
     finally:
         _log(f"model requests this turn: {counter.total}")
         if response is not None:
             _log(f"  tools called this turn: {', '.join(_tools_used(response)) or 'none'}")
-    if response is None:
-        return BUSY_MESSAGE
-    return response.text or ERROR_MESSAGE
+    reply = None
+    if response is not None and not failed:
+        try:
+            reply = response.text
+        except Exception as e:
+            _log(f"Could not read the reply text: {type(e).__name__}: {e}")
+    # The rows were saved during the tool calls, before this reply existed: store it on them now.
+    _store_bot_reply(turn, reply)
+    if reply:
+        return reply
+    return BUSY_MESSAGE if response is None and not failed else ERROR_MESSAGE

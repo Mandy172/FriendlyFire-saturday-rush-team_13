@@ -318,6 +318,16 @@ def release(enquiry_id):
         conn.execute("UPDATE enquiries SET status = 'released', hold = 0 WHERE id = ?", (enquiry_id,))
 
 
+def set_bot_reply(enquiry_ids, text):
+    """Store what the customer was actually told ("Bot said:" on the owner screen) on these enquiries, in one
+    transaction. Called after the model's final reply exists, which is after the tools saved the rows."""
+    ids = sorted(set(enquiry_ids))
+    if not ids:
+        return
+    with transaction() as conn:
+        conn.executemany("UPDATE enquiries SET promised = ? WHERE id = ?", [(text, i) for i in ids])
+
+
 # ---------- owner requests (cancel, refund, weather, ...) ----------
 
 def _append_note(note, line):
