@@ -592,6 +592,18 @@ SHARE_HINT = "Tap Share, then choose Instagram Story or Messages."
 INSTAGRAM_LINK = "instagram://story-camera"
 PAGE_COUNT = 6
 
+# Layout of the story card (sizes in CSS px). The card is 9:16; its height is min(78vh, 760px) on desktop and it
+# uses the full width on screens narrower than 600px. The iframe is the card plus these margins (no inner scroll).
+STORY_MAX_HEIGHT = 760
+STORY_VH = 0.78
+STORY_NARROW = 600
+STORY_PAD_X, STORY_PAD_TOP, STORY_PAD_BOTTOM = 12, 8, 24
+
+
+def story_iframe_height(card_height=STORY_MAX_HEIGHT):
+    """Iframe height for a card of this height: the card plus its top and bottom margin (room for its shadow)."""
+    return int(round(card_height)) + STORY_PAD_TOP + STORY_PAD_BOTTOM
+
 
 def story_seed(plan, squad_name):
     """A stable number from the plan values and the squad name (same squad, same numbers on every rerun)."""
@@ -891,9 +903,10 @@ def activity_svg(activity_id):
 STORY_CSS = """
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:transparent;font-family:'Poppins',system-ui,sans-serif;color:#131313;-webkit-font-smoothing:antialiased}
-.wrap{display:flex;justify-content:center;padding:8px}
-.frame{position:relative;width:min(420px,calc(100vw - 16px),calc((100vh - 16px)*9/16));aspect-ratio:9/16;
-  border-radius:28px;overflow:hidden;background:#131313;box-shadow:0 18px 50px rgba(19,19,19,.35),0 0 0 2px #131313;
+html,body{overflow:hidden}
+.wrap{display:flex;justify-content:center;padding:8px 12px 24px}
+.frame{position:relative;width:min(428px,calc(100vw - 24px));aspect-ratio:9/16;flex:none;
+  border-radius:28px;overflow:hidden;background:#131313;box-shadow:0 6px 12px -2px rgba(19,19,19,.3),0 0 0 2px #131313;
   container-type:inline-size;user-select:none;-webkit-tap-highlight-color:transparent;cursor:pointer}
 .grain{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.12;mix-blend-mode:overlay;z-index:5}
 .bars{position:absolute;top:10px;left:12px;right:12px;display:flex;gap:4px;z-index:6}
@@ -976,6 +989,25 @@ STORY_JS = r"""
   const status = document.getElementById('ss-status');
   const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   let current = Math.min(Math.max(data.start || 0, 0), pages.length - 1);
+
+  // ---- size: 9:16 card, min(78vh, 760px) tall on desktop, full width under 600px (vh/vw of the app page) ----
+  const L = data.layout;
+  function fit(){
+    let vw = window.innerWidth, vh = window.innerHeight;
+    try { if (window.parent && window.parent !== window) { vw = window.parent.innerWidth; vh = window.parent.innerHeight; } } catch (e) {}
+    const avail = Math.max(document.documentElement.clientWidth - 2 * L.padX, 160);
+    const w = vw < L.narrow ? avail : Math.min(Math.min(L.vh * vh, L.maxH) * 9 / 16, avail);
+    const h = w * 16 / 9;
+    frame.style.width = w.toFixed(1) + 'px';
+    frame.style.height = h.toFixed(1) + 'px';
+    try { if (window.frameElement) window.frameElement.style.height = Math.ceil(h + L.padTop + L.padBottom) + 'px'; } catch (e) {}
+  }
+  fit();
+  window.addEventListener('resize', fit);
+  try {
+    const P = window.parent;
+    if (P && P !== window) { P.addEventListener('resize', fit); window.addEventListener('pagehide', () => P.removeEventListener('resize', fit)); }
+  } catch (e) {}
   const fmt = n => Math.round(n).toLocaleString('en-US');
 
   function countUp(page){
@@ -1166,14 +1198,16 @@ def story_html(plan, squad_name=DEFAULT_SQUAD, mode="plain", punchline=None, met
     ), "ink")
 
     payload = {"png": base64.b64encode(card_png or b"").decode("ascii"), "text": text, "url": SHARE_URL,
-               "start": int(start_page)}
+               "start": int(start_page),
+               "layout": {"maxH": STORY_MAX_HEIGHT, "vh": STORY_VH, "narrow": STORY_NARROW, "padX": STORY_PAD_X,
+                          "padTop": STORY_PAD_TOP, "padBottom": STORY_PAD_BOTTOM}}
     grain = ('<svg class="grain" aria-hidden="true"><filter id="ss-noise"><feTurbulence type="fractalNoise" '
              'baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/><feColorMatrix type="saturate" values="0"/>'
              '</filter><rect width="100%" height="100%" filter="url(#ss-noise)"/></svg>')
     bars = "".join("<span><i></i></span>" for _ in range(PAGE_COUNT))
     return (
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
         '<link rel="preconnect" href="https://fonts.googleapis.com">'
         '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
         '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700;800&amp;display=swap">'
