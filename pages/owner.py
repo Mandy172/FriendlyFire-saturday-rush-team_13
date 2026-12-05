@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
 
@@ -8,10 +11,48 @@ st.title("Owner view, 8 pm")
 
 db.init_db()
 
+DATA_PATH = Path(__file__).parent.parent / "data" / "resort.json"  # read only
 NEEDS_OWNER_STYLE = "background-color: #fde2e1; color: #7a1c14; font-weight: 600"
-COLUMNS = ["id", "created_at", "status", "customer_name", "phone", "activity", "date", "time",
+FULL_STYLE = "background-color: #fde2e1; color: #7a1c14; font-weight: 600"
+COLUMNS = ["id", "created_at", "status", "hold", "customer_name", "phone", "activity", "date", "time",
            "group_size", "summary", "promised", "owner_note"]
 
+
+def load_data():
+    with open(DATA_PATH, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def find_slot(activity_id, date, time):
+    """Slot from the resort data for this activity/date/time ("check-in 16:00" also matches "16:00"), or None."""
+    if not time:
+        return None
+    for activity in load_data()["activities"]:
+        if activity["id"] == activity_id:
+            for slot in activity["slots"]:
+                if slot["date"] == date and (slot["time"] == time or slot["time"].endswith(" " + time)):
+                    return slot
+    return None
+
+
+def slots_board_section():
+    """One row per slot. Rebuilt from the database on every run, so it is fresh after any button press."""
+    st.subheader("Slots board")
+    rows = []
+    for activity in load_data()["activities"]:
+        for slot in activity["slots"]:
+            avail = db.slot_availability(activity["id"], slot)
+            rows.append({"activity": activity["name"], "date": slot["date"], "time": slot["time"],
+                         "capacity": avail["capacity"], "booked": avail["booked"], "held": avail["held"],
+                         "remaining": avail["remaining"], "is_full": avail["is_full"]})
+    board = pd.DataFrame(rows).sort_values(["date", "time", "activity"]).reset_index(drop=True)
+    st.caption("remaining = capacity - booked - held. Held places are pending enquiries the bot told customers it is holding.")
+    st.dataframe(
+        board.style.apply(lambda r: [FULL_STYLE if r["is_full"] else ""] * len(r), axis=1),
+        hide_index=True,
+        width="stretch",
+        column_config={"is_full": st.column_config.CheckboxColumn("full")},
+    )
 
 
 def returning_customers_section():
@@ -27,19 +68,22 @@ def returning_customers_section():
     )
 
 
+slots_board_section()
+
 selected = st.multiselect(
     "Filter by status",
     options=list(db.STATUSES),
-    default=[s for s in db.STATUSES if s != "done"],
+    default=[s for s in db.STATUSES if s not in db.CLOSED_STATUSES],
     help="Leave empty to show every enquiry.",
 )
 rows = db.list_enquiries(selected or None)
 
 all_rows = db.list_enquiries()
-c1, c2, c3 = st.columns(3)
+c1, c2, c3, c4 = st.columns(4)
 c1.metric("Needs owner", sum(r["status"] == "needs_owner" for r in all_rows))
-c2.metric("Open", sum(r["status"] == "open" for r in all_rows))
-c3.metric("Confirmed by data", sum(r["status"] == "confirmed_by_data" for r in all_rows))
+c2.metric("Holding (confirmed by data)", sum(r["status"] == "confirmed_by_data" for r in all_rows))
+c3.metric("Confirmed by owner", sum(r["status"] == "confirmed_by_owner" for r in all_rows))
+c4.metric("Open", sum(r["status"] == "open" for r in all_rows))
 
 if not rows:
     st.info("No enquiries match this filter.")
@@ -57,21 +101,38 @@ def highlight_needs_owner(row):
 st.subheader(f"Enquiries ({len(rows)}), newest first")
 st.dataframe(df.style.apply(highlight_needs_owner, axis=1), hide_index=True, width="stretch")
 
-st.subheader("Mark as done")
+st.subheader("Actions")
 for r in rows:
     with st.container(border=True):
-        info, action = st.columns([5, 1])
+        info, b_confirm, b_release, b_done = st.columns([5, 1.2, 1.2, 1])
         flag = "🔴 **Needs owner**" if r["status"] == "needs_owner" else f"`{r['status']}`"
+        holding = f"Holding {r['hold']} place{'' if r['hold'] == 1 else 's'}" if r["hold"] else "Holding no places"
         info.markdown(
-            f"{flag} · #{r['id']} · {r['created_at']}  \n"
+            f"{flag} · #{r['id']} · {r['created_at']} · **{holding}**  \n"
             f"**{r['customer_name'] or '(no name)'}** · {r['phone'] or '(no phone)'} · "
             f"{r['activity'] or '-'} {r['date'] or ''} {r['time'] or ''} · group {r['group_size'] or '-'}  \n"
             f"Asked: {r['summary'] or '-'}  \n"
             f"Bot said: {r['promised'] or '-'}"
+            + (f"  \nNotes: {r['owner_note']}" if r["owner_note"] else "")
         )
+        # A refused confirmation is stored before the rerun so the message survives it; shown once.
+        error = st.session_state.get("confirm_error")
+        if error and error[0] == r["id"]:
+            info.error(error[1])
+            del st.session_state["confirm_error"]
+        if r["status"] not in ("confirmed_by_owner", "released"):
+            if b_confirm.button("Confirm booking", key=f"confirm-{r['id']}"):
+                result = db.confirm_by_owner(r["id"], find_slot)
+                if not result["confirmed"]:
+                    st.session_state["confirm_error"] = (r["id"], result["message"])
+                st.rerun()
+        if r["status"] != "released":
+            if b_release.button("Release places", key=f"release-{r['id']}"):
+                db.release(r["id"])
+                st.rerun()
         if r["status"] == "done":
-            action.write("✅ Done")
-        elif action.button("Mark done", key=f"done-{r['id']}"):
+            b_done.write("✅ Done")
+        elif b_done.button("Mark done", key=f"done-{r['id']}"):
             db.mark_done(r["id"])
             st.rerun()
 

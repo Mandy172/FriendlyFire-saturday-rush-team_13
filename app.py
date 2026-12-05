@@ -48,7 +48,7 @@ RULES
 - Only state prices, durations, age/weight limits, safety notes and policies that appear in the DATA below. Never invent or estimate them.
 - Never promise refunds, discounts or special prices, safety clearance for medical conditions, pregnancy or injuries, or anything about the weather.
 - For those topics, for anything in "escalate_to_owner", for anything not in the DATA, or whenever you are unsure, say: "The owner will confirm this with you on WhatsApp."
-- Never say a slot is available or has places unless check_slots confirmed it in this turn. Availability changes, so call it again rather than relying on earlier answers.
+- Availability: places are held by other customers' pending enquiries and this changes during the day. Only quote availability from a check_slots call made in the CURRENT turn; never reuse numbers from earlier in the conversation. The only availability number you may use is "remaining" (not capacity, booked or held). Once you have the customer's phone, pass it to check_slots as exclude_phone.
 - When a customer gives ages, weights or a group size, call check_rules instead of judging the limits yourself. Pass EVERY person's age in "ages" and, if given, every weight in "weights_kg" (same order) in ONE call. Do not call it once per person. If you need the date, ages or group size, ask for them.
 - Weights: only ask for them when the customer wants to book AND the activity has a weight limit (min_weight_kg or max_weight_kg is not null). Never ask for weight for activities without a weight limit, or for general questions.
 - If check_rules returns rules_satisfied true, everyone passed: treat the age, weight and group rules as satisfied and do NOT set needs_owner for them.
@@ -61,8 +61,9 @@ RULES
   Call save_enquiry once the customer has decided on a slot with enough remaining places for the whole group, or as soon as something needs the owner (but never just because a slot is too small; see "Slot too small"). If they later change the group size, time or details for the same activity and date, call save_enquiry again: it updates their existing enquiry instead of creating a duplicate.
   Set needs_owner to true for refunds, safety or medical questions, weather, discounts, complaints, and anything you could not confirm from the DATA or a tool.
   For age, weight and group size, use check_rules' needs_owner value: it is true only if someone fails a limit or the group is 10 or more. Missing ages or weights are not a reason for needs_owner unless the customer refused or ignored your request for them (see above). If check_rules returned rules_satisfied true, those rules are NOT a reason for needs_owner.
-  If save_enquiry returns saved false, nothing was saved: follow its error message and offer the slots it lists.
-  In "promised", write exactly what you told the customer. After saving, clearly tell the customer you have passed their enquiry to the owner, who will reply on WhatsApp. Saving is not a confirmed booking; never say it is.
+  If save_enquiry returns saved false, nothing was saved (the places may have just been taken by someone else): apologise briefly, give the real number of places left from its error, offer the slots in slots_that_fit, and do NOT retry the same save.
+  In "promised", write exactly what you told the customer.
+- Holds, not bookings: places are only held provisionally until the owner confirms. Never say "booked" or "confirmed". When save_enquiry returns a hold, say exactly: "I've held N places for you at <time> on <date>. The owner will confirm on WhatsApp." When it returns hold 0, say you have passed the enquiry to the owner, who will reply on WhatsApp, and do not say any places are held.
 - Be short, friendly and clear. Prices are in INR.
 
 DATA
@@ -87,29 +88,28 @@ def _unknown_activity(activity_id):
     }
 
 
-def check_slots(activity_id: str, date: str) -> dict:
-    """Look up bookable slots for one activity on one date. Call this before saying anything about
-    availability, free places or timings for a specific day.
+def check_slots(activity_id: str, date: str, exclude_phone: Optional[str] = None) -> dict:
+    """Look up live availability for one activity on one date. Call this in the current turn before saying
+    anything about availability, free places or timings: places held by other customers change during the day.
 
     Args:
         activity_id: Activity id from the data, e.g. "rafting", "kayaking", "zipline", "camping".
         date: Date in YYYY-MM-DD format.
+        exclude_phone: Optional. The current customer's phone number. Pass it once you have it, so places this
+            customer is already holding (from their own enquiry for this activity and date) are not counted
+            against them when they change it.
 
     Returns:
-        Each slot's time, capacity, booked count and remaining places (capacity minus booked).
+        Each slot's time, capacity, booked, held (places held by pending enquiries), remaining
+        (capacity - booked - held, never below 0) and is_full. Only "remaining" is the real availability.
     """
     activity = _find_activity(activity_id)
     if activity is None:
         return _unknown_activity(activity_id)
+    own = db.find_open_enquiry(exclude_phone, activity_id, date) if exclude_phone else None
     slots = [
-        {
-            "slot_id": s["slot_id"],
-            "time": s["time"],
-            "capacity": s["capacity"],
-            "booked": s["booked"],
-            "remaining": max(s["capacity"] - s["booked"], 0),
-            "full": s["booked"] >= s["capacity"],
-        }
+        {"slot_id": s["slot_id"], "time": s["time"],
+         **db.slot_availability(activity_id, s, exclude_enquiry_id=own["id"] if own else None)}
         for s in activity["slots"]
         if s["date"] == date
     ]
@@ -209,33 +209,34 @@ def check_rules(activity_id: str, ages: list[int], group_size: int, weights_kg: 
 
 
 def _find_slot(activity_id, date, time):
+    """The slot for this activity/date whose time is exactly `time`, or ends with it ("check-in 16:00" ~ "16:00")."""
     activity = _find_activity(activity_id)
     if activity is None or not time:
         return None
+    time = time.strip()
     for slot in activity["slots"]:
-        if slot["date"] == date and (slot["time"] == time or time in slot["time"]):
+        if slot["date"] == date and (slot["time"] == time or slot["time"].endswith(" " + time)):
             return slot
     return None
 
 
-def _status_from_data(activity_id, date, time, group_size):
-    """'confirmed_by_data' only if the JSON shows that slot with enough places for the group, else 'open'."""
-    slot = _find_slot(activity_id, date, time)
-    if slot is None or group_size is None or group_size < 1:
-        return "open"
-    return "confirmed_by_data" if slot["capacity"] - slot["booked"] >= group_size else "open"
-
-
-def _slots_that_fit(activity_id, group_size):
-    """Every slot of this activity (any date) with enough remaining places for the whole group."""
+def _slots_that_fit(activity_id, group_size, exclude_enquiry_id=None, conn=None, skip_slot_id=None):
+    """Every other slot of this activity (any date) whose live remaining places fit the whole group."""
     activity = _find_activity(activity_id)
     if activity is None:
         return []
-    return [
-        {"date": s["date"], "time": s["time"], "remaining": s["capacity"] - s["booked"]}
-        for s in activity["slots"]
-        if s["capacity"] - s["booked"] >= group_size
-    ]
+    fits = []
+    for s in activity["slots"]:
+        if s["slot_id"] == skip_slot_id:
+            continue
+        avail = db.slot_availability(activity_id, s, exclude_enquiry_id, conn)
+        if avail["remaining"] >= group_size:
+            fits.append({"date": s["date"], "time": s["time"], "remaining": avail["remaining"]})
+    return fits
+
+
+def _places(n):
+    return f"{n} place{'' if n == 1 else 's'}"
 
 
 def save_enquiry(
@@ -249,8 +250,9 @@ def save_enquiry(
     promised: str,
     needs_owner: bool,
 ) -> dict:
-    """Save the customer's enquiry so the owner can follow up. Call this once per enquiry, after you have
-    the customer's name and phone, when the customer has decided what they want or when something needs the owner.
+    """Save the customer's enquiry and, if it fits, hold the places until the owner confirms. Call after you have
+    the customer's name and phone, when they have chosen a slot that fits, or when something needs the owner.
+    Calling again for the same phone, activity and date updates their existing enquiry (time, group size, hold).
 
     Args:
         customer_name: Customer's name.
@@ -262,69 +264,83 @@ def save_enquiry(
         summary: Short summary of what the customer asked for.
         promised: What you told the customer, including any prices, slots or limits you stated.
         needs_owner: True for refunds, safety or medical questions, weather, discounts, exceptions to limits,
-            groups of 10 or more, complaints, or anything you could not confirm from the data or tools.
+            groups of 10 or more, complaints, the customer explicitly asking the owner to arrange something,
+            or anything you could not confirm from the data or tools.
 
     Returns:
-        The saved enquiry id and its status.
+        saved true/false. If false, nothing was written: the error says how many places are really left and
+        slots_that_fit lists alternatives. If true: status and hold (places held for this customer).
     """
-    # Refuse to save a group that does not fit the chosen slot, unless the customer asked the owner to arrange it.
+    phone = db.normalize_phone(phone)
+    group_size = group_size or 0
     slot = _find_slot(activity, date, time)
-    if slot is not None and group_size and not needs_owner:
-        remaining = max(slot["capacity"] - slot["booked"], 0)
-        if group_size > remaining:
+    if slot is not None:
+        time = slot["time"]  # store the slot's own time so holds line up with check_slots
+
+    # One IMMEDIATE transaction: availability check and write happen under the write lock, so two chats
+    # saving into the same slot at the same moment cannot both take the last places.
+    with db.transaction() as conn:
+        existing = db.find_open_enquiry(phone, activity, date, conn=conn) if phone else None
+        own_id = existing["id"] if existing else None  # this customer's own old hold must not count against them
+        avail = db.slot_availability(activity, slot, own_id, conn) if slot is not None else None
+        fits = avail is not None and 1 <= group_size <= avail["remaining"]
+
+        if avail is not None and group_size >= 1 and not fits and not needs_owner:
+            remaining = avail["remaining"]
             return {
                 "saved": False,
                 "error": (
-                    f"Not saved: the {slot['time']} slot on {date} has only {remaining} place(s) left, "
-                    f"but the group is {group_size}. Tell the customer how many places remain and offer the other "
-                    f"slots listed in slots_that_fit. Save only once they choose a slot that fits, or if they "
-                    f"explicitly ask the owner to arrange it (then call again with needs_owner true)."
+                    f"Not saved: the {slot['time']} slot on {date} has {_places(remaining)} left, but the group is "
+                    f"{group_size}. Apologise briefly, tell the customer exactly how many places are left, and offer "
+                    f"the slots in slots_that_fit. Do not retry this same save. Save again only when they choose a "
+                    f"slot that fits, or if they explicitly ask the owner to arrange it (then needs_owner true)."
                 ),
                 "remaining": remaining,
-                "slots_that_fit": _slots_that_fit(activity, group_size),
+                "slots_that_fit": _slots_that_fit(activity, group_size, own_id, conn, skip_slot_id=slot["slot_id"]),
             }
 
-    if needs_owner or (group_size or 0) >= 10:
-        status = "needs_owner"
-    else:
-        status = _status_from_data(activity, date, time, group_size)
-    phone = db.normalize_phone(phone)
-    existing = db.find_open_enquiry(phone, activity, date) if phone else None
-    if existing is None:
-        enquiry_id = db.insert_enquiry(
-            customer_name=customer_name, phone=phone, activity=activity, date=date, time=time,
-            group_size=group_size, summary=summary, promised=promised, status=status,
-        )
-        return {
-            "saved": True,
-            "action": "created",
-            "enquiry_id": enquiry_id,
-            "status": status,
-            "message": "Enquiry passed to the owner. Tell the customer clearly that the owner has it and will reply on WhatsApp.",
-        }
+        if needs_owner or group_size >= 10:
+            status, hold = "needs_owner", 0  # needs_owner never takes places
+        elif fits:
+            status, hold = "confirmed_by_data", group_size
+        else:
+            status, hold = "open", 0  # no matching slot in the data: nothing to hold
 
-    # Same phone, activity and date, not done yet: update that row instead of adding a duplicate.
-    changes = []
-    if existing["group_size"] != group_size:
-        changes.append(f"group {existing['group_size']} -> {group_size}")
-    if (existing["time"] or "") != (time or ""):
-        changes.append(f"time {existing['time'] or '-'} -> {time or '-'}")
-    if existing["status"] != status:
-        changes.append(f"status {existing['status']} -> {status}")
-    line = f"{datetime.now():%Y-%m-%d %H:%M} updated: " + (", ".join(changes) if changes else "details changed")
-    owner_note = f"{existing['owner_note']}\n{line}" if existing["owner_note"] else line
-    db.update_enquiry(
-        existing["id"], customer_name=customer_name, time=time, group_size=group_size,
-        summary=summary, promised=promised, status=status, owner_note=owner_note,
-    )
-    return {
-        "saved": True,
-        "action": "updated",
-        "enquiry_id": existing["id"],
-        "status": status,
-        "changes": changes,
-        "message": "Existing enquiry updated and passed to the owner. Tell the customer their record was updated and the owner will reply on WhatsApp.",
-    }
+        if existing is None:
+            enquiry_id = db.insert_enquiry(
+                customer_name=customer_name, phone=phone, activity=activity, date=date, time=time,
+                group_size=group_size, summary=summary, promised=promised, status=status, hold=hold, conn=conn,
+            )
+            action, changes = "created", []
+        else:
+            # Same phone, activity and date, still open: update that row. Its old hold is replaced by the new one.
+            changes = []
+            if (existing["time"] or "") != (time or ""):
+                changes.append(f"moved {existing['time'] or '-'} -> {time or '-'}")
+            if existing["group_size"] != group_size:
+                changes.append(f"group {existing['group_size']} -> {group_size}")
+            if existing["hold"] != hold:
+                changes.append(f"hold {existing['hold']} -> {hold}")
+            if existing["status"] != status:
+                changes.append(f"status {existing['status']} -> {status}")
+            line = f"{datetime.now():%Y-%m-%d %H:%M} updated: " + (", ".join(changes) if changes else "details changed")
+            owner_note = f"{existing['owner_note']}\n{line}" if existing["owner_note"] else line
+            db.update_enquiry(
+                existing["id"], customer_name=customer_name, time=time, group_size=group_size, summary=summary,
+                promised=promised, status=status, owner_note=owner_note, hold=hold, conn=conn,
+            )
+            enquiry_id, action = existing["id"], "updated"
+
+    if hold:
+        message = (f'Places held. Tell the customer: "I\'ve held {_places(hold)} for you at {time} on {date}. '
+                   f'The owner will confirm on WhatsApp." Never say booked or confirmed.')
+    else:
+        message = ("Enquiry passed to the owner. No places are held. Tell the customer clearly that the owner has it "
+                   "and will reply on WhatsApp. Never say booked, confirmed or held.")
+    if action == "updated":
+        message += " Also tell them their record was updated."
+    return {"saved": True, "action": action, "enquiry_id": enquiry_id, "status": status, "hold": hold,
+            "changes": changes, "message": message}
 
 
 def lookup_customer(phone: str) -> dict:
