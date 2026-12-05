@@ -134,17 +134,19 @@ CSS = f"""
 .stApp .st-key-tone-bar button[data-testid="stBaseButton-segmented_controlActive"] {{ background: {RED}; }}
 .stApp .st-key-tone-bar button[data-testid="stBaseButton-segmented_controlActive"] p {{ color: {WHITE}; }}
 
-/* ---------- Squad Story viewer (inside a "card-story-*" container) ---------- */
-.stApp [class*="st-key-card-story"] [data-testid="stImage"] img {{ border: 2px solid {INK}; border-radius: 14px; }}
-.stApp [class*="st-key-card-story"] .stDownloadButton > button, .stApp [class*="st-key-card-story"] .stLinkButton > a {{
-  background: {WHITE}; color: {INK}; border: 2px solid {INK}; border-radius: 14px; box-shadow: 4px 4px 0 {INK};
-  font-weight: 700; }}
-.stApp [class*="st-key-card-story"] .stDownloadButton > button p, .stApp [class*="st-key-card-story"] .stLinkButton > a p {{
-  color: {INK}; font-weight: 700; }}
-.stApp [class*="st-key-card-story"] .stLinkButton > a {{ background: {YELLOW}; }}
-.pv-dots {{ display: flex; gap: .45rem; margin: .2rem 0 .1rem; }}
-.pv-dot {{ width: .7rem; height: .7rem; border-radius: 999px; border: 2px solid {INK}; background: {WHITE}; }}
-.pv-dot.on {{ background: {RED}; }}
+/* ---------- Squad Story: no panel around it; the card inside the iframe is the only visible frame ---------- */
+.stApp [class*="st-key-squad-story"] {{ background: transparent; border: none; box-shadow: none; padding: 0; }}
+.stApp [class*="st-key-squad-story"] iframe {{ display: block; width: 100%; max-width: 100%; border: 0;
+  background: transparent; color-scheme: light; }}
+/* the reply bubble that holds an open story drops its own white panel and red border */
+.stApp [data-testid="stChatMessage"]:has([class*="st-key-squad-story"]) {{ background: transparent;
+  border-color: transparent; padding-left: 0; padding-right: 0; }}
+/* controls under the story wrap on narrow screens and never overflow */
+.stApp [class*="st-key-story-controls"] {{ flex-wrap: wrap; gap: .6rem; }}
+.stApp [class*="st-key-story-controls"] .stButton {{ max-width: 100%; }}
+/* chat page: room under the last element so nothing hides behind the fixed chat input */
+.stApp:has([data-testid="stChatInput"]) [data-testid="stMain"] .block-container {{
+  padding-bottom: calc(9rem + env(safe-area-inset-bottom, 0px)); }}
 
 /* ---------- phones: no horizontal scrolling ---------- */
 /* clip, not hidden: hidden would turn the app into a second scroll box and break scrolling to new messages */

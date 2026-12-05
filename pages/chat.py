@@ -115,16 +115,15 @@ def story_assets(activity_ids, people, date, time, held, budget, squad, mode, pu
     return plan, meters, anthem, card
 
 
-STORY_HEIGHT = 790  # a 420 px wide 9:16 frame plus its margins
-
-
 def show_story(doc):
-    """The self-contained story HTML in a same-origin iframe. st.iframe is the current Streamlit API for an HTML
-    string; st.components.v1.html (deprecated in Streamlit 1.68, shows a warning) is the fallback for older ones."""
+    """The self-contained story HTML in a same-origin iframe. The card sizes itself from the app's viewport
+    (min(78vh, 760px) tall, full width under 600px) and the iframe follows its content, so nothing is clipped and
+    there is no inner scrollbar. st.components.v1.html (deprecated in Streamlit 1.68) is the fallback for older
+    versions, with the height computed from the largest card plus its margin."""
     if hasattr(st, "iframe"):
-        st.iframe(doc, height=STORY_HEIGHT)
+        st.iframe(doc, height="content")
     else:
-        components.html(doc, height=STORY_HEIGHT)
+        components.html(doc, height=story.story_iframe_height())
 
 
 def shuffle_anthem():
@@ -141,7 +140,7 @@ def story_viewer(message, index):
     mode = "fun" if message.get("punchline") else "plain"
     punchline = message.get("punchline") if mode == "fun" else None
     viewer = st.session_state.story
-    with st.container(key=f"card-story-{index}"):
+    with st.container(key=f"squad-story-{index}"):  # not "card-*": the story card is its own frame
         st.markdown("**Squad Story**")
         raw_name = st.text_input("Squad name (optional)", max_chars=story.SQUAD_MAX, key="squad_name",
                                  placeholder=story.DEFAULT_SQUAD)
@@ -152,7 +151,7 @@ def story_viewer(message, index):
             tuple(story.missing_fonts()))
         show_story(story.story_html(plan, squad, mode, punchline, meters, anthem, card,
                                     start_page=viewer.get("page", 0)))
-        with st.container(horizontal=True):
+        with st.container(key=f"story-controls-{index}", horizontal=True, horizontal_alignment="center"):
             st.button("Shuffle anthem", key=f"story-shuffle-{index}", on_click=shuffle_anthem)
             if st.button("Close", key=f"story-close-{index}"):
                 st.session_state.pop("story", None)
