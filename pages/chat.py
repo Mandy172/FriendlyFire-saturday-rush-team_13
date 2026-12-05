@@ -7,6 +7,7 @@ import chat_logic as chat
 import db
 import ui
 import voice
+
 ui.inject_css()
 ui.enable_chat_autoscroll()
 
@@ -89,5 +90,5 @@ if prompt := (typed or suggested or spoken):
             chat._log(f"Unexpected chat error: {type(e).__name__}: {e}")
             reply = chat.ERROR_MESSAGE
         st.markdown(shown(reply))
-
+        voice.say(reply)
     st.session_state.messages.append({"role": "assistant", "content": reply})
