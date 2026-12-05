@@ -12,6 +12,21 @@ NEEDS_OWNER_STYLE = "background-color: #fde2e1; color: #7a1c14; font-weight: 600
 COLUMNS = ["id", "created_at", "status", "customer_name", "phone", "activity", "date", "time",
            "group_size", "summary", "promised", "owner_note"]
 
+
+
+def returning_customers_section():
+    st.subheader("Returning customers")
+    customers = db.list_customers()
+    if not customers:
+        st.caption("No saved customers yet.")
+        return
+    st.dataframe(
+        pd.DataFrame(customers)[["name", "phone", "last_activity", "notes"]],
+        hide_index=True,
+        width="stretch",
+    )
+
+
 selected = st.multiselect(
     "Filter by status",
     options=list(db.STATUSES),
@@ -28,6 +43,7 @@ c3.metric("Confirmed by data", sum(r["status"] == "confirmed_by_data" for r in a
 
 if not rows:
     st.info("No enquiries match this filter.")
+    returning_customers_section()
     st.stop()
 
 df = pd.DataFrame(rows, columns=COLUMNS)
@@ -58,3 +74,5 @@ for r in rows:
         elif action.button("Mark done", key=f"done-{r['id']}"):
             db.mark_done(r["id"])
             st.rerun()
+
+returning_customers_section()

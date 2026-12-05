@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
@@ -34,6 +34,16 @@ def build_system_prompt(data):
     name = data["operator"]["name"]
     return f"""You are the enquiry assistant for {name}. Today is {date.today().isoformat()}.
 
+START OF EVERY CONVERSATION
+- Before anything else, greet the customer briefly and ask for their name and phone (WhatsApp) number. Answer other questions only after you have both.
+- As soon as you have the phone number, call lookup_customer.
+- Returning customer: greet them by name, mention what they asked last time (activity, date, group size, and any useful notes), and ask whether they want to continue with that or change it.
+- New customer: welcome them and ask what they would like to do.
+
+CUSTOMER MEMORY
+- After each enquiry or change, call save_customer_memory with the full latest details (name, last activity, date, group size, short notes such as "prefers morning slots, brings a 12-year-old"). Keep earlier notes that are still true.
+- If the customer changes their mind (activity, date, time, group size, name), treat the new value as the truth, call check_slots / check_rules again where relevant, save it, and tell them clearly that their record was updated.
+
 RULES
 - Only state prices, durations, age/weight limits, safety notes and policies that appear in the DATA below. Never invent or estimate them.
 - Never promise refunds, discounts or special prices, safety clearance for medical conditions, pregnancy or injuries, or anything about the weather.
@@ -42,12 +52,16 @@ RULES
 - When a customer gives ages, weights or a group size, call check_rules instead of judging the limits yourself. Pass EVERY person's age in "ages" and, if given, every weight in "weights_kg" (same order) in ONE call. Do not call it once per person. If you need the date, ages or group size, ask for them.
 - Weights: only ask for them when the customer wants to book AND the activity has a weight limit (min_weight_kg or max_weight_kg is not null). Never ask for weight for activities without a weight limit, or for general questions.
 - If check_rules returns rules_satisfied true, everyone passed: treat the age, weight and group rules as satisfied and do NOT set needs_owner for them.
-- If check_rules lists failing_people, tell the customer which person fails and why. If it lists missing_data, ask for the missing ages or weights; if the customer cannot give them, the owner must confirm.
-- If a tool says something is not allowed or needs the owner, explain why and say the owner will confirm on WhatsApp.
-- Saving enquiries: before calling save_enquiry you must have the customer's name and phone number; ask for them if missing.
-  Call save_enquiry once the customer has decided what they want, or as soon as something needs the owner. Call it only once per enquiry.
+- If check_rules lists failing_people, tell the customer which person fails and why, and say the owner will confirm on WhatsApp.
+- If check_rules lists missing_info, ask the customer for the missing ages or weights. Missing ages or weights are not, by themselves, a reason for needs_owner: first just ask.
+- "Everyone meets the limits" is not enough. If the customer says the whole group is within the age/weight limits but does not give the actual numbers, still ask for each person's age (and weight, for activities with a weight limit) and run check_rules on the numbers. Never treat the rules as satisfied on the customer's word alone.
+- If the customer refuses or ignores the request for ages/weights (after you have asked), you may pass the enquiry to the owner: call save_enquiry with needs_owner true and state in "summary" that the ages and/or weights were not provided (e.g. "Ages and weights not provided; customer says all within limits."). Tell the customer the owner will confirm on WhatsApp. Never say the group meets the limits.
+- Slot too small: if the group is larger than a slot's "remaining" places (from check_rules' group size and check_slots), do NOT call save_enquiry. Tell the customer exactly how many places remain in that slot, offer the other slots from check_slots that have enough remaining places for the whole group (check other dates too if none fit that day), and ask them to choose. Only save once they pick a slot that fits the whole group, or they explicitly ask the owner to arrange something (then set needs_owner true and say so in "summary").
+- Saving enquiries: you must have the customer's name and phone number before calling save_enquiry.
+  Call save_enquiry once the customer has decided on a slot with enough remaining places for the whole group, or as soon as something needs the owner (but never just because a slot is too small; see "Slot too small"). If they later change the group size, time or details for the same activity and date, call save_enquiry again: it updates their existing enquiry instead of creating a duplicate.
   Set needs_owner to true for refunds, safety or medical questions, weather, discounts, complaints, and anything you could not confirm from the DATA or a tool.
-  For age, weight and group size, use check_rules' needs_owner value: true only if someone fails a limit, data is still missing for an activity that has a limit, or the group is 10 or more. If check_rules returned rules_satisfied true, those rules are NOT a reason for needs_owner.
+  For age, weight and group size, use check_rules' needs_owner value: it is true only if someone fails a limit or the group is 10 or more. Missing ages or weights are not a reason for needs_owner unless the customer refused or ignored your request for them (see above). If check_rules returned rules_satisfied true, those rules are NOT a reason for needs_owner.
+  If save_enquiry returns saved false, nothing was saved: follow its error message and offer the slots it lists.
   In "promised", write exactly what you told the customer. After saving, clearly tell the customer you have passed their enquiry to the owner, who will reply on WhatsApp. Saving is not a confirmed booking; never say it is.
 - Be short, friendly and clear. Prices are in INR.
 
@@ -122,8 +136,9 @@ def check_rules(activity_id: str, ages: list[int], group_size: int, weights_kg: 
             Leave out if the customer has not given weights.
 
     Returns:
-        Per-person results, the people who fail and why, any missing data, and rules_satisfied / needs_owner.
-        rules_satisfied true means everyone was checked and passed: do not flag needs_owner for age or weight.
+        Per-person results, the people who fail and why, missing_info (ages/weights still to ask for), and
+        rules_satisfied / needs_owner. needs_owner is true only if someone fails a limit or the group is 10 or more.
+        Missing ages or weights never set needs_owner: ask the customer for them instead.
     """
     activity = _find_activity(activity_id)
     if activity is None:
@@ -154,7 +169,8 @@ def check_rules(activity_id: str, ages: list[int], group_size: int, weights_kg: 
         if reasons:
             failing.append({"person": i + 1, "age": age, "weight_kg": weight, "reasons": reasons})
 
-    # Data missing only matters when the activity has that kind of limit.
+    # Missing ages/weights only matter when the activity has that kind of limit. They are something to ask for,
+    # not a reason to involve the owner.
     missing = []
     if has_age_limit and len(ages) < group_size:
         missing.append(f"Ages given for {len(ages)} of {group_size} people; this activity has an age limit ({age_range}).")
@@ -180,27 +196,46 @@ def check_rules(activity_id: str, ages: list[int], group_size: int, weights_kg: 
         "group_size": group_size,
         "people": people,
         "failing_people": failing,
-        "missing_data": missing,
+        "missing_info": missing,
         "group_size_allowed": group_ok,
         "group_reasons": group_reasons,
         # True only if everyone was checked against every limit the activity has and passed.
         "rules_satisfied": rules_satisfied,
-        # What to pass as needs_owner for the rules part of save_enquiry.
-        "needs_owner": bool(failing or missing or big_group),
+        # What to pass as needs_owner for the rules part of save_enquiry. Missing info is deliberately not a reason.
+        "needs_owner": bool(failing or big_group),
         "notes": notes,
         "safety_note": activity["safety_note"],
     }
 
 
-def _status_from_data(activity_id, date, time, group_size):
-    """'confirmed_by_data' only if the JSON shows that slot with enough places for the group, else 'open'."""
+def _find_slot(activity_id, date, time):
     activity = _find_activity(activity_id)
-    if activity is None or not time or group_size is None or group_size < 1:
-        return "open"
+    if activity is None or not time:
+        return None
     for slot in activity["slots"]:
         if slot["date"] == date and (slot["time"] == time or time in slot["time"]):
-            return "confirmed_by_data" if slot["capacity"] - slot["booked"] >= group_size else "open"
-    return "open"
+            return slot
+    return None
+
+
+def _status_from_data(activity_id, date, time, group_size):
+    """'confirmed_by_data' only if the JSON shows that slot with enough places for the group, else 'open'."""
+    slot = _find_slot(activity_id, date, time)
+    if slot is None or group_size is None or group_size < 1:
+        return "open"
+    return "confirmed_by_data" if slot["capacity"] - slot["booked"] >= group_size else "open"
+
+
+def _slots_that_fit(activity_id, group_size):
+    """Every slot of this activity (any date) with enough remaining places for the whole group."""
+    activity = _find_activity(activity_id)
+    if activity is None:
+        return []
+    return [
+        {"date": s["date"], "time": s["time"], "remaining": s["capacity"] - s["booked"]}
+        for s in activity["slots"]
+        if s["capacity"] - s["booked"] >= group_size
+    ]
 
 
 def save_enquiry(
@@ -232,23 +267,111 @@ def save_enquiry(
     Returns:
         The saved enquiry id and its status.
     """
+    # Refuse to save a group that does not fit the chosen slot, unless the customer asked the owner to arrange it.
+    slot = _find_slot(activity, date, time)
+    if slot is not None and group_size and not needs_owner:
+        remaining = max(slot["capacity"] - slot["booked"], 0)
+        if group_size > remaining:
+            return {
+                "saved": False,
+                "error": (
+                    f"Not saved: the {slot['time']} slot on {date} has only {remaining} place(s) left, "
+                    f"but the group is {group_size}. Tell the customer how many places remain and offer the other "
+                    f"slots listed in slots_that_fit. Save only once they choose a slot that fits, or if they "
+                    f"explicitly ask the owner to arrange it (then call again with needs_owner true)."
+                ),
+                "remaining": remaining,
+                "slots_that_fit": _slots_that_fit(activity, group_size),
+            }
+
     if needs_owner or (group_size or 0) >= 10:
         status = "needs_owner"
     else:
         status = _status_from_data(activity, date, time, group_size)
-    enquiry_id = db.insert_enquiry(
-        customer_name=customer_name, phone=phone, activity=activity, date=date, time=time,
-        group_size=group_size, summary=summary, promised=promised, status=status,
+    phone = db.normalize_phone(phone)
+    existing = db.find_open_enquiry(phone, activity, date) if phone else None
+    if existing is None:
+        enquiry_id = db.insert_enquiry(
+            customer_name=customer_name, phone=phone, activity=activity, date=date, time=time,
+            group_size=group_size, summary=summary, promised=promised, status=status,
+        )
+        return {
+            "saved": True,
+            "action": "created",
+            "enquiry_id": enquiry_id,
+            "status": status,
+            "message": "Enquiry passed to the owner. Tell the customer clearly that the owner has it and will reply on WhatsApp.",
+        }
+
+    # Same phone, activity and date, not done yet: update that row instead of adding a duplicate.
+    changes = []
+    if existing["group_size"] != group_size:
+        changes.append(f"group {existing['group_size']} -> {group_size}")
+    if (existing["time"] or "") != (time or ""):
+        changes.append(f"time {existing['time'] or '-'} -> {time or '-'}")
+    if existing["status"] != status:
+        changes.append(f"status {existing['status']} -> {status}")
+    line = f"{datetime.now():%Y-%m-%d %H:%M} updated: " + (", ".join(changes) if changes else "details changed")
+    owner_note = f"{existing['owner_note']}\n{line}" if existing["owner_note"] else line
+    db.update_enquiry(
+        existing["id"], customer_name=customer_name, time=time, group_size=group_size,
+        summary=summary, promised=promised, status=status, owner_note=owner_note,
     )
     return {
         "saved": True,
-        "enquiry_id": enquiry_id,
+        "action": "updated",
+        "enquiry_id": existing["id"],
         "status": status,
-        "message": "Enquiry passed to the owner. Tell the customer clearly that the owner has it and will reply on WhatsApp.",
+        "changes": changes,
+        "message": "Existing enquiry updated and passed to the owner. Tell the customer their record was updated and the owner will reply on WhatsApp.",
     }
 
 
-TOOLS = [check_slots, check_rules, save_enquiry]
+def lookup_customer(phone: str) -> dict:
+    """Look up a customer by phone number. Call this as soon as the customer gives their phone number.
+
+    Args:
+        phone: Customer's phone / WhatsApp number as they typed it.
+
+    Returns:
+        The saved customer record (name, last_activity, last_date, last_group_size, notes), or status "new customer".
+    """
+    record = db.get_customer(phone)
+    if record is None:
+        return {"status": "new customer", "phone": db.normalize_phone(phone)}
+    return {"status": "returning customer", "customer": record}
+
+
+def save_customer_memory(
+    phone: str,
+    name: str,
+    last_activity: str,
+    last_date: str,
+    last_group_size: int,
+    notes: str,
+) -> dict:
+    """Save the latest details for this customer, OVERWRITING what was stored for this phone before.
+    Call after each enquiry or change. Always pass the full latest values, not only the changed ones.
+
+    Args:
+        phone: Customer's phone / WhatsApp number.
+        name: Customer's name.
+        last_activity: Activity id of the latest enquiry, e.g. "rafting". Empty string if none.
+        last_date: Date of the latest enquiry in YYYY-MM-DD format. Empty string if none.
+        last_group_size: Group size of the latest enquiry.
+        notes: Short useful notes, e.g. "prefers morning slots, brings a 12-year-old". Keep earlier notes that are still true.
+
+    Returns:
+        The saved customer record.
+    """
+    try:
+        record = db.upsert_customer(phone, name, last_activity, last_date, last_group_size, notes)
+    except ValueError as e:
+        return {"saved": False, "error": str(e)}
+    return {"saved": True, "customer": record}
+
+
+TOOLS = [check_slots, check_rules, save_enquiry, lookup_customer, save_customer_memory]
 
 st.set_page_config(page_title="Pavana Adventure Desk", page_icon="🏕️")
 st.title("Pavana Adventure Desk")
