@@ -59,6 +59,9 @@ if "messages" not in st.session_state:
 if "greeting" not in st.session_state:
     st.session_state.greeting = greeting()  # shown only; not sent to the model
 
+# Call-style voice panel. It stays above the chat so it keeps its place (and its audio) on every rerun.
+spoken = voice.listen(chat.MODELS[0], you=first_name, bot=ui.display_name(OPERATOR["name"]), mask=shown)
+
 with st.chat_message("assistant"):
     st.markdown(st.session_state.greeting)
 
@@ -74,14 +77,13 @@ if not st.session_state.messages:
         for col, text in zip(st.columns(len(SUGGESTIONS)), SUGGESTIONS):
             if col.button(text, key=f"suggest-{SUGGESTIONS.index(text)}", width="stretch"):
                 suggested = text
-spoken = voice.listen(chat.MODELS[0])
 typed = st.chat_input(f"Ask {ui.display_name(OPERATOR['name'])} about activities, dates and prices...")
 if prompt := (typed or suggested or spoken):
     suggestions.empty()
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(shown(prompt))
-        voice.say(reply)
+
     with st.chat_message("assistant"):
         try:
             with st.spinner("Thinking..."):
@@ -90,5 +92,5 @@ if prompt := (typed or suggested or spoken):
             chat._log(f"Unexpected chat error: {type(e).__name__}: {e}")
             reply = chat.ERROR_MESSAGE
         st.markdown(shown(reply))
-        voice.say(reply)
     st.session_state.messages.append({"role": "assistant", "content": reply})
+    voice.say(shown(reply))  # spoken turns only: plays the reply in the voice panel
