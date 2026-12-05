@@ -228,3 +228,6 @@ venv/
 .env
 .streamlit/secrets.toml
 __pycache__/
+
+# Local enquiry database
+enquiries.db
