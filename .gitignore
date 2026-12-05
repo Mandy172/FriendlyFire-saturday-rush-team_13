@@ -231,3 +231,4 @@ __pycache__/
 
 # Local enquiry database
 enquiries.db
+*.db
