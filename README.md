@@ -1,84 +1,87 @@
-# FriendlyFire-saturday-rush-team_13
-AI enquiry assistant for adventure operators. Answers customer questions from the operator's own slots and safety rules, and shows the owner every enquiry on one screen. Built by Team 13 for The Next Bet x Bucketlistt.
 # bucketlistt
 
-> [One-line pitch: what bucketlistt does and for whom]
+An enquiry chat bot for resorts that offer activities, with a screen where the owner can review enquiries.
 
-Built for **[Hackathon name]**
+**Team 13, Round 2**
 
-## Problem
+## What it is
 
-[What problem are you solving, and who has it?]
+bucketlistt is being built to answer customer questions about resort activities, check slots and rules, and save enquiries for the owner.
 
-## Solution
+The demo uses a **fake resort** with 4 activities: rafting, kayaking, zipline and archery. Its prices, slots, limits and policies are made-up sample values, not real booking data or safety rules.
 
-[How bucketlistt solves it, in two or three sentences.]
+## Who it's for
 
-## Features
+- **Customers** asking about activities, slots, prices and limits
+- **Resort owners** who need to see enquiries, what was promised and what needs a human
 
-- [Feature 1]
-- [Feature 2]
-- [Feature 3]
+## What works
 
-## Tech Stack
+✓ = works, ◐ = partly, ✕ = not done
 
-| Layer | Technology |
+| Feature | Status |
 | --- | --- |
-| Frontend | [e.g. framework] |
-| Backend | [e.g. runtime or framework] |
-| Database | [database] |
-| APIs and services | [external APIs, AI tools] |
+| Chat bot answers customer questions | [✓ / ◐ / ✕] |
+| Check available slots | [✓ / ◐ / ✕] |
+| Check rules (age, weight, capacity) | [✓ / ◐ / ✕] |
+| Save an enquiry | [✓ / ◐ / ✕] |
+| Owner screen: list of enquiries | [✓ / ◐ / ✕] |
+| Owner screen: what was promised | [✓ / ◐ / ✕] |
+| Owner screen: what needs a human | [✓ / ◐ / ✕] |
+| Live deployment | [✓ / ◐ / ✕] |
 
-## Getting Started
+## What doesn't work yet
 
-### Prerequisites
+- [List known problems found during testing]
 
-- [Runtime and version]
-- [Accounts or API keys needed]
+## Tech stack
 
-### Installation
+- **App:** Streamlit
+- **AI:** [name of the free LLM API]
+- **Data:** `data/resort.json`
+
+## Run it locally
 
 ```bash
 git clone [repository URL]
-cd [project folder]
-[install command]
+cd [repository folder]
+pip install -r requirements.txt
+streamlit run [app file].py
 ```
 
-### Environment variables
+The app needs an LLM API key. Keep it in Streamlit secrets (`.streamlit/secrets.toml` locally) and never commit it.
 
-Create a `.env` file in the project root. Do not commit real keys.
-
-```env
-[VARIABLE_NAME]=your_value_here
+```toml
+[KEY_NAME] = "your_key_here"
 ```
 
-### Run
+## Testing
 
-```bash
-[run command]
-```
+`tests.md` holds 15 tricky questions with expected answers, such as age limits, full slots, a group growing from 6 to 9, refunds and weather cancellations.
 
-## Demo
+**Result:** [number] of 15 passed.
+
+## Project files
+
+| Path | Contents |
+| --- | --- |
+| `data/resort.json` | Fake resort: activities, slots, prices, limits |
+| `tests.md` | Test questions and results |
+| `docs/interviews.md` | Interview notes |
+| `docs/progress-deck.pdf` | 5-slide progress deck |
+| `docs/status.md` | Status sheet |
+
+## Links
 
 - **Live app:** [URL]
-- **Demo video:** [URL]
-- **Screenshots:** [add images]
-
-## Challenges
-
-[What was hard, and how you handled it.]
-
-## What's Next
-
-- [Planned improvement 1]
-- [Planned improvement 2]
+- **Screen recording (2 min):** [URL]
 
 ## Team
 
 | Name | Role |
 | --- | --- |
-| [Name] | [Role] |
-
-## License
-
-[License name, if any]
+| Manas | Lead developer |
+| Samarth | Data and testing |
+| Muskan | Bot testing, README, interview notes |
+| Vedika | Progress deck, slides 1 to 3 |
+| Piyusha | Progress deck, slides 4 and 5, status sheet |
