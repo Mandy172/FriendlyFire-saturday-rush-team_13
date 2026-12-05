@@ -184,7 +184,10 @@ AUTO_SCROLL_JS = """
 
 
 def enable_chat_autoscroll():
-    st.html(AUTO_SCROLL_JS, unsafe_allow_javascript=True)
+        try:
+          st.html(AUTO_SCROLL_JS, unsafe_allow_javascript=True)
+        except TypeError:
+          pass
 
 
 def display_name(name):
