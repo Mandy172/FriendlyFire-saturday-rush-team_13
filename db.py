@@ -17,6 +17,12 @@ STATUSES = ("confirmed_by_data", "needs_owner", "open", "done", "confirmed_by_ow
 # Statuses that close an enquiry: a new request for the same activity/date gets a new row.
 CLOSED_STATUSES = ("done", "released")
 
+# What a customer asked the owner to handle (request_owner_action).
+REQUEST_KINDS = ("cancel", "refund", "weather", "medical", "exception", "question", "other")
+
+# Who an enquiry is assigned to on the owner page.
+ASSIGNEES = ("Unassigned", "Owner", "Desk staff", "Guide")
+
 STATUS_CHECK = f"CHECK (status IN ({', '.join(repr(s) for s in STATUSES)}))"
 
 SCHEMA = f"""
@@ -33,7 +39,11 @@ CREATE TABLE IF NOT EXISTS enquiries (
     promised      TEXT,
     status        TEXT NOT NULL DEFAULT 'open' {STATUS_CHECK},
     owner_note    TEXT,
-    hold          INTEGER NOT NULL DEFAULT 0
+    hold          INTEGER NOT NULL DEFAULT 0,
+    assigned_to   TEXT DEFAULT 'Unassigned',
+    follow_up_note TEXT,
+    request_kind  TEXT,
+    previous_status TEXT
 )
 """
 
@@ -62,6 +72,26 @@ def normalize_phone(phone):
     elif len(digits) == 11 and digits.startswith("0"):
         digits = digits[1:]
     return digits
+
+
+def valid_phone(phone):
+    """The 10-digit number, or None. Spaces and dashes are removed, then one leading +91 or one leading 0;
+    what is left must be exactly 10 digits. Anything else (11 digits, letters, brackets...) is invalid."""
+    text = str(phone or "").replace(" ", "").replace("-", "")
+    if text.startswith("+91"):
+        text = text[3:]
+    elif text.startswith("0"):
+        text = text[1:]
+    return text if len(text) == 10 and text.isascii() and text.isdigit() else None
+
+
+def phone_error(phone):
+    """Message telling the bot what to ask for, or None if the phone is valid."""
+    if not str(phone or "").strip():
+        return "ask the customer for their phone number first."
+    if valid_phone(phone) is None:
+        return "ask the customer for a valid 10-digit phone number (e.g. 98765 43210 or +91 98765 43210)."
+    return None
 
 
 def connect():
@@ -93,6 +123,16 @@ def _migrate_enquiries(conn):
         conn.execute("ALTER TABLE enquiries ADD COLUMN hold INTEGER NOT NULL DEFAULT 0")
         # Rows already saved as confirmed_by_data were promised places: make them hold those places.
         conn.execute("UPDATE enquiries SET hold = COALESCE(group_size, 0) WHERE status = 'confirmed_by_data'")
+    # Existing rows get assigned_to 'Unassigned' from the column default; follow_up_note stays empty.
+    if "assigned_to" not in columns:
+        conn.execute("ALTER TABLE enquiries ADD COLUMN assigned_to TEXT DEFAULT 'Unassigned'")
+    if "follow_up_note" not in columns:
+        conn.execute("ALTER TABLE enquiries ADD COLUMN follow_up_note TEXT")
+    if "request_kind" not in columns:
+        conn.execute("ALTER TABLE enquiries ADD COLUMN request_kind TEXT")
+    # Status an enquiry had before a cancel request, so "Keep booking" can put it back.
+    if "previous_status" not in columns:
+        conn.execute("ALTER TABLE enquiries ADD COLUMN previous_status TEXT")
 
     # Older tables have a CHECK that only allows the first four statuses. ALTER TABLE cannot change a CHECK,
     # so update the stored table definition in place (SQLite's documented writable_schema procedure). This only
@@ -123,14 +163,16 @@ def init_db():
 # ---------- enquiries ----------
 
 def insert_enquiry(customer_name, phone, activity, date, time, group_size, summary, promised, status,
-                   owner_note=None, hold=0, conn=None):
+                   owner_note=None, hold=0, conn=None, request_kind=None):
     if status not in STATUSES:
         raise ValueError(f"Invalid status: {status}")
+    assigned_to = "Owner" if status == "needs_owner" else "Unassigned"
     sql = """INSERT INTO enquiries
-             (created_at, customer_name, phone, activity, date, time, group_size, summary, promised, status, owner_note, hold)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+             (created_at, customer_name, phone, activity, date, time, group_size, summary, promised, status, owner_note,
+              hold, assigned_to, request_kind)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
     params = (_now(), customer_name, normalize_phone(phone), activity, date, time,
-              group_size, summary, promised, status, owner_note, hold)
+              group_size, summary, promised, status, owner_note, hold, assigned_to, request_kind)
     if conn is not None:
         return conn.execute(sql, params).lastrowid
     with closing(connect()) as c:
@@ -213,6 +255,29 @@ def mark_done(enquiry_id):
         conn.execute("UPDATE enquiries SET status = 'done' WHERE id = ?", (enquiry_id,))
 
 
+def assign_enquiry(enquiry_id, assigned_to, follow_up_note):
+    """Owner page: set who handles an enquiry and a short follow-up note (blank note clears it)."""
+    if assigned_to not in ASSIGNEES:
+        raise ValueError(f"Invalid assignee: {assigned_to}")
+    note = (follow_up_note or "").strip() or None
+    with closing(connect()) as conn:
+        conn.execute("UPDATE enquiries SET assigned_to = ?, follow_up_note = ? WHERE id = ?",
+                     (assigned_to, note, enquiry_id))
+
+
+def open_counts_by_assignee():
+    """Number of open enquiries (status not done/released) per assignee, every assignee listed."""
+    placeholders = ", ".join("?" for _ in CLOSED_STATUSES)
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            f"""SELECT COALESCE(assigned_to, 'Unassigned') AS who, COUNT(*) AS n FROM enquiries
+                WHERE status NOT IN ({placeholders}) GROUP BY who""", CLOSED_STATUSES).fetchall()
+    counts = {name: 0 for name in ASSIGNEES}
+    for r in rows:
+        counts[r["who"]] = counts.get(r["who"], 0) + r["n"]
+    return counts
+
+
 def _places(n):
     return f"{n} place{'' if n == 1 else 's'}"
 
@@ -251,6 +316,68 @@ def release(enquiry_id):
     """Owner declined or customer withdrew: free the places."""
     with closing(connect()) as conn:
         conn.execute("UPDATE enquiries SET status = 'released', hold = 0 WHERE id = ?", (enquiry_id,))
+
+
+# ---------- owner requests (cancel, refund, weather, ...) ----------
+
+def _append_note(note, line):
+    return f"{note}\n{line}" if note else line
+
+
+def request_owner_action(name, phone, kind, summary):
+    """Record something only the owner can handle. Phone must already be valid (the caller checks).
+    cancel + an open enquiry holding places: that enquiry becomes needs_owner with request_kind 'cancel' and keeps
+    its hold until the owner decides. Anything else: a new needs_owner row (activity 'general', hold 0).
+    An identical repeat (same phone, kind, summary) changes nothing. Returns (action, enquiry_id, hold)."""
+    if kind not in REQUEST_KINDS:
+        raise ValueError(f"Invalid request kind: {kind}")
+    phone = normalize_phone(phone)
+    summary = (summary or "").strip()
+    closed = ", ".join("?" for _ in CLOSED_STATUSES)
+    with transaction() as conn:
+        if kind == "cancel":
+            held = conn.execute(
+                f"""SELECT * FROM enquiries WHERE phone = ? AND hold > 0 AND status NOT IN ({closed})
+                    ORDER BY created_at DESC, id DESC LIMIT 1""", (phone, *CLOSED_STATUSES)).fetchone()
+            if held is not None:
+                line = f"cancel requested: {summary}"
+                pending = held["status"] == "needs_owner" and held["request_kind"] == "cancel"
+                if pending and line in (held["owner_note"] or "").split("\n"):
+                    return "unchanged", held["id"], held["hold"]
+                previous = held["previous_status"] if pending else held["status"]
+                note = held["owner_note"]
+                if line not in (note or "").split("\n"):
+                    note = _append_note(note, line)
+                conn.execute(
+                    """UPDATE enquiries SET status = 'needs_owner', request_kind = 'cancel', previous_status = ?,
+                       owner_note = ? WHERE id = ?""", (previous, note, held["id"]))
+                return "cancel_requested", held["id"], held["hold"]
+        same = conn.execute(
+            f"""SELECT id FROM enquiries WHERE phone = ? AND request_kind = ? AND summary = ?
+                AND status NOT IN ({closed}) ORDER BY id DESC LIMIT 1""",
+            (phone, kind, summary, *CLOSED_STATUSES)).fetchone()
+        if same is not None:
+            return "unchanged", same["id"], 0
+        enquiry_id = insert_enquiry(name, phone, "general", "", "", None, summary, "", "needs_owner",
+                                    hold=0, conn=conn, request_kind=kind)
+        return "created", enquiry_id, 0
+
+
+def approve_cancellation(enquiry_id):
+    """Owner approves a cancel request: free the places."""
+    with transaction() as conn:
+        row = conn.execute("SELECT owner_note FROM enquiries WHERE id = ?", (enquiry_id,)).fetchone()
+        conn.execute("UPDATE enquiries SET status = 'released', hold = 0, owner_note = ? WHERE id = ?",
+                     (_append_note(row["owner_note"], "owner approved the cancellation"), enquiry_id))
+
+
+def keep_booking(enquiry_id):
+    """Owner declines a cancel request: back to the status before the request; the hold was never touched."""
+    with transaction() as conn:
+        row = conn.execute("SELECT owner_note, previous_status FROM enquiries WHERE id = ?", (enquiry_id,)).fetchone()
+        previous = row["previous_status"] if row["previous_status"] in STATUSES else "confirmed_by_data"
+        conn.execute("UPDATE enquiries SET status = ?, owner_note = ? WHERE id = ?",
+                     (previous, _append_note(row["owner_note"], "owner kept the booking"), enquiry_id))
 
 
 # ---------- customers ----------
