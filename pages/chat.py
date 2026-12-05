@@ -9,6 +9,7 @@ import db
 import squad_story as story
 import tone as tone_dial
 import ui
+import voice
 
 ui.inject_css()
 ui.enable_chat_autoscroll()
@@ -88,6 +89,9 @@ if "messages" not in st.session_state:
     st.session_state.messages = []  # each item: {"role": "user" | "assistant", "content": str}
 if "greeting" not in st.session_state:
     st.session_state.greeting = greeting()  # shown only; not sent to the model
+
+# Call-style voice panel. It stays above the chat so it keeps its place (and its audio) on every rerun.
+spoken = voice.listen(chat.MODELS[0], you=first_name, bot=ui.display_name(OPERATOR["name"]), mask=shown)
 
 with st.chat_message("assistant"):
     st.markdown(st.session_state.greeting)
@@ -186,9 +190,8 @@ if not st.session_state.messages:
         for col, text in zip(st.columns(len(SUGGESTIONS)), SUGGESTIONS):
             if col.button(text, key=f"suggest-{SUGGESTIONS.index(text)}", width="stretch"):
                 suggested = text
-
 typed = st.chat_input(f"Ask {ui.display_name(OPERATOR['name'])} about activities, dates and prices...")
-if prompt := (typed or suggested):
+if prompt := (typed or suggested or spoken):
     suggestions.empty()
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
@@ -230,5 +233,9 @@ if prompt := (typed or suggested):
         render_extras(message, len(st.session_state.messages))
 
     st.session_state.messages.append(message)
+    # Spoken turns only: plays the reply in the voice panel. Only the guarded reply is spoken (never the punchline
+    # or meme). say() reruns by itself on a spoken turn, so it must come before the tone rerun below; the pending
+    # tone_force_plain flag is still applied at the top of that rerun.
+    voice.say(shown(reply))
     if st.session_state.get("tone_force_plain"):
         st.rerun()  # redraw the selector as "Straight answers"

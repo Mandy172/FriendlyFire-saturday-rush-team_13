@@ -1,0 +1,84 @@
+"""Test setup: a throwaway SQLite file instead of enquiries.db, quiet logs, and a scripted fake Gemini client.
+Import this before chat_logic. No real API calls are ever made."""
+import contextlib
+import io
+import logging
+import os
+import sys
+import tempfile
+import types as pytypes
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+logging.getLogger("streamlit").setLevel(logging.ERROR)
+os.environ.setdefault("STREAMLIT_LOGGER_LEVEL", "error")
+
+import db  # noqa: E402
+
+TMP = Path(tempfile.mkdtemp(prefix="pawna-tests-"))
+db.DB_PATH = TMP / "test.db"
+
+with contextlib.redirect_stderr(io.StringIO()):
+    import chat_logic as chat  # noqa: E402  (runs db.init_db() on the temp file)
+
+chat._log = lambda text: None  # keep test output clean
+
+PHONE = "9876543210"
+CUSTOMER = {"name": "Asha Verma", "phone": PHONE}
+
+
+def reset_db():
+    """Fresh empty database for one test."""
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        p = Path(str(db.DB_PATH) + suffix)
+        if p.exists():
+            p.unlink()
+    db.init_db()
+
+
+class FakeResponse:
+    def __init__(self, text):
+        self.text = text
+        self.automatic_function_calling_history = []
+
+
+class FakeModels:
+    def __init__(self, script):
+        self.script = script
+        self.calls = 0
+
+    def generate_content(self, model, contents, config):
+        self.calls += 1
+        tools = {t.__name__: t for t in (config.tools or [])}
+        result = self.script(tools=tools, contents=contents, config=config, model=model, call=self.calls)
+        if isinstance(result, Exception):
+            raise result
+        return FakeResponse(result)
+
+
+def fake_client(script):
+    """script(tools, contents, config, model, call) -> reply text, or an Exception to raise. It may call tools."""
+    return pytypes.SimpleNamespace(models=FakeModels(script))
+
+
+def reply_with(text):
+    return fake_client(lambda **_: text)
+
+
+class ApiError(Exception):
+    def __init__(self, code, status=""):
+        super().__init__(f"{code} {status}")
+        self.code, self.status = code, status
+
+
+def history(*user_texts):
+    """A chat history with the given customer messages (assistant turns in between are short)."""
+    out = []
+    for i, t in enumerate(user_texts):
+        if i:
+            out.append({"role": "assistant", "content": "Okay."})
+        out.append({"role": "user", "content": t})
+    return out
