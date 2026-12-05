@@ -123,6 +123,29 @@ CSS = f"""
 .stApp .st-key-account-bar [data-testid="stCaptionContainer"] {{ color: {INK}; font-weight: 600; }}
 .stApp .st-key-account-bar .stButton > button {{ padding: .25rem .9rem; min-height: 0; }}
 
+/* ---------- tone selector on the chat page (segmented control): same border, shadow and red as our buttons ---------- */
+.stApp .st-key-tone-bar {{ margin: .1rem 0 .4rem; gap: .6rem; }}
+.stApp .st-key-tone-bar [data-testid="stCaptionContainer"] {{ color: {INK}; font-weight: 700; }}
+.stApp .st-key-tone-bar [data-testid="stButtonGroup"] {{ border: 2px solid {INK}; border-radius: 14px;
+  box-shadow: 4px 4px 0 {INK}; background: {WHITE}; overflow: hidden; width: fit-content; max-width: 100%; }}
+.stApp .st-key-tone-bar button[data-testid^="stBaseButton-segmented_control"] {{ background: {WHITE}; color: {INK};
+  border: none; border-radius: 0; font-weight: 700; min-height: 0; padding: .35rem .8rem; }}
+.stApp .st-key-tone-bar button[data-testid^="stBaseButton-segmented_control"] p {{ color: {INK}; font-weight: 700; }}
+.stApp .st-key-tone-bar button[data-testid="stBaseButton-segmented_controlActive"] {{ background: {RED}; }}
+.stApp .st-key-tone-bar button[data-testid="stBaseButton-segmented_controlActive"] p {{ color: {WHITE}; }}
+
+/* ---------- Squad Story viewer (inside a "card-story-*" container) ---------- */
+.stApp [class*="st-key-card-story"] [data-testid="stImage"] img {{ border: 2px solid {INK}; border-radius: 14px; }}
+.stApp [class*="st-key-card-story"] .stDownloadButton > button, .stApp [class*="st-key-card-story"] .stLinkButton > a {{
+  background: {WHITE}; color: {INK}; border: 2px solid {INK}; border-radius: 14px; box-shadow: 4px 4px 0 {INK};
+  font-weight: 700; }}
+.stApp [class*="st-key-card-story"] .stDownloadButton > button p, .stApp [class*="st-key-card-story"] .stLinkButton > a p {{
+  color: {INK}; font-weight: 700; }}
+.stApp [class*="st-key-card-story"] .stLinkButton > a {{ background: {YELLOW}; }}
+.pv-dots {{ display: flex; gap: .45rem; margin: .2rem 0 .1rem; }}
+.pv-dot {{ width: .7rem; height: .7rem; border-radius: 999px; border: 2px solid {INK}; background: {WHITE}; }}
+.pv-dot.on {{ background: {RED}; }}
+
 /* ---------- phones: no horizontal scrolling ---------- */
 /* clip, not hidden: hidden would turn the app into a second scroll box and break scrolling to new messages */
 .block-container {{ overflow-x: clip; }}

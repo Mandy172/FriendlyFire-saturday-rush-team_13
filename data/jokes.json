@@ -1,0 +1,101 @@
+{
+  "_note": "Short friendly lines by situation. Jokes are about the situation or the bot, never about who the customer is (age, gender, body, language, region, religion, caste) or any real person. Never about safety. Hinglish lines are used only when the customer writes in Hinglish.",
+  "situations": {
+    "broke": {
+      "en": [
+        "Wallet on a diet, adventure still on the menu.",
+        "Budget mode: activated. Fun mode: also activated.",
+        "Small budget, big plans. My favourite kind of maths.",
+        "Your wallet called. I told it to relax, we're doing this smartly.",
+        "Fun fact: the lake doesn't check bank balances.",
+        "We're not broke, we're on a strategic savings adventure."
+      ],
+      "hinglish": [
+        "Budget tight hai, plan ekdum set hai.",
+        "Paisa kam, mazaa full. Chalo plan karte hain.",
+        "Wallet thoda shy hai, adventure nahi."
+      ]
+    },
+    "nervous": {
+      "en": [
+        "Butterflies are just excitement that showed up early.",
+        "Nervous is normal. I get nervous every time someone asks me for a joke.",
+        "Deep breath. You've already done the hardest part: asking.",
+        "Being a bit nervous means it's going to be a great story later.",
+        "My circuits get jittery too, and I don't even leave the chat.",
+        "Every brave squad started as a slightly nervous squad."
+      ],
+      "hinglish": [
+        "Thoda nervous hona normal hai yaar, story toh banegi.",
+        "Butterflies aa rahe hain? Matlab plan mast hai."
+      ]
+    },
+    "big_group": {
+      "en": [
+        "Big squad energy. The group chat must be wild.",
+        "The more the merrier, and the louder the photos.",
+        "Coordinating a big group: harder than any activity here.",
+        "Somebody has to be the planner. Looks like that's you. Respect.",
+        "One plan, many opinions. I'll keep the numbers simple.",
+        "Big group, bigger memories, slightly bigger group photo."
+      ],
+      "hinglish": [
+        "Poori gang aa rahi hai? Mast scene hai.",
+        "Itne log, ek plan. Chalo set karte hain."
+      ]
+    },
+    "indecisive": {
+      "en": [
+        "Can't pick? That just means they all sound good.",
+        "Decisions are hard. Luckily the numbers are easy.",
+        "If in doubt, the lake is a very good listener.",
+        "I can't flip a coin, but I can lay out the options.",
+        "Choosing is the hardest activity on this list.",
+        "Pick one now, brag about the rest next time."
+      ],
+      "hinglish": [
+        "Confuse ho? Koi baat nahi, sab options mast hain.",
+        "Decide karna mushkil hai, numbers simple hain."
+      ]
+    },
+    "first_timer": {
+      "en": [
+        "First time? Everyone's a first-timer once, even me.",
+        "New adventure unlocked.",
+        "First trips make the best stories.",
+        "Welcome to the club. Membership fee: one good weekend.",
+        "Today: a first-timer. Next time: the one giving tips."
+      ],
+      "hinglish": [
+        "Pehli baar? Mazaa double aayega.",
+        "First time hai toh yaad bhi pakka rahega."
+      ]
+    },
+    "celebrating": {
+      "en": [
+        "A celebration by the lake? Excellent taste.",
+        "Cake is great. Cake with a view is better.",
+        "Celebrations deserve better than another dinner booking.",
+        "Party planning level: lakeside.",
+        "Best way to celebrate: with a story you'll retell for years."
+      ],
+      "hinglish": [
+        "Celebration lake pe? Ekdum mast idea.",
+        "Party ka plan set, bas date batao."
+      ]
+    },
+    "general": {
+      "en": [
+        "Weekend plans are looking up.",
+        "I'd come along, but I'm mostly made of text.",
+        "Good choice talking to a bot that only does adventures.",
+        "The lake is ready when you are.",
+        "Planning is half the fun. The other half is on the water."
+      ],
+      "hinglish": [
+        "Weekend plan ban raha hai, chalo.",
+        "Lake ready hai, aap bhi ready ho jao."
+      ]
+    }
+  }
+}

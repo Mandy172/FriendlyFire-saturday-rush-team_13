@@ -1,0 +1,22 @@
+{
+  "_note": "For fun, concept. The thrill meter is a playful label, not a safety or difficulty rating.",
+  "thrill_meter_label": "Thrill meter (for fun, concept)",
+  "activities": {
+    "rafting": {"category": "water", "thrill": 85},
+    "kayaking": {"category": "water", "thrill": 50},
+    "zipline": {"category": "thrill", "thrill": 90},
+    "camping": {"category": "calm", "thrill": 25}
+  },
+  "labels": {
+    "water": "Splash Seeker",
+    "thrill": "Adrenaline Chaser",
+    "calm": "Lakeside Chill Master",
+    "mixed": "Squad of Chaos"
+  },
+  "captions": {
+    "water": "You picked the water. The water approves.",
+    "thrill": "Cable, hills, one big whoosh.",
+    "calm": "Tent, stars, zero alarms.",
+    "mixed": "A bit of everything. Classic."
+  }
+}
