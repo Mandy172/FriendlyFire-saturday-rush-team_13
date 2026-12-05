@@ -1,45 +1,39 @@
-import hmac
+import html
 import json
+from datetime import date as _date
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 import db
+import ui
 
-st.set_page_config(page_title="Owner view, 8 pm", page_icon="📋", layout="wide")
-st.title("Owner view, 8 pm")
+st.set_page_config(page_title="Owner screen, 8 pm", page_icon="📋", layout="wide")
+ui.inject_css()
+st.title("Owner screen, :red[8 pm]", anchor=False)
 
 
-# ---------- password gate: nothing below runs, and nothing is read from the database, until it passes ----------
-def require_owner_password():
-    try:
-        expected = st.secrets["OWNER_PASSWORD"]
-    except Exception:  # key missing, or no secrets file at all: never fall open
-        expected = None
-    if not isinstance(expected, str) or not expected:
-        st.error("The owner page is locked: OWNER_PASSWORD is not set in .streamlit/secrets.toml.")
-        st.stop()
-    if st.session_state.get("owner_authenticated"):
-        return
-    with st.form("owner-login"):
-        password = st.text_input("Owner password", type="password")
-        submitted = st.form_submit_button("Log in")
-    if submitted:
-        if hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8")):
-            st.session_state["owner_authenticated"] = True
-            st.rerun()
-        st.error("Wrong password.")
+# Only a logged-in owner (role set by the Login page after the password check) sees anything below.
+# Checked before anything is read from the database, in addition to the navigation in app.py.
+if st.session_state.get("role") != "owner":
+    st.error("Owner login required.")
     st.stop()
-
-
-require_owner_password()
 
 db.init_db()
 
 DATA_PATH = Path(__file__).parent.parent / "data" / "resort.json"  # read only
-NEEDS_OWNER_STYLE = "background-color: #fde2e1; color: #7a1c14; font-weight: 600"
-FULL_STYLE = "background-color: #fde2e1; color: #7a1c14; font-weight: 600"
+NEEDS_OWNER_STYLE = "background-color: #FDE3DF; color: #131313; font-weight: 600"
+FULL_STYLE = "background-color: #FDE3DF; color: #131313; font-weight: 600"
+# Status cell colours in the enquiries table, matching the pills on the cards.
+STATUS_CELL_STYLES = {
+    "needs_owner": "background-color: #EA4839; color: #FFFFFF; font-weight: 700",
+    "confirmed_by_data": "background-color: #F4B300; color: #131313; font-weight: 700",
+    "confirmed_by_owner": "background-color: #131313; color: #FFFFFF; font-weight: 700",
+    "open": "background-color: #ECECEB; color: #131313",
+    "released": "color: #6b6b6b",
+    "done": "color: #6b6b6b",
+}
 COLUMNS = ["id", "created_at", "status", "request_kind", "assigned_to", "follow_up_note", "hold", "customer_name", "phone", "activity", "date", "time",
            "group_size", "summary", "promised", "owner_note"]
 
@@ -80,7 +74,7 @@ def find_slot(activity_id, date, time):
 
 def slots_board_section():
     """One row per slot. Rebuilt from the database on every run, so it is fresh after any button press."""
-    st.subheader("Slots board")
+    st.subheader("Slots board", anchor=False)
     rows = []
     for activity in load_data()["activities"]:
         for slot in activity["slots"]:
@@ -90,6 +84,26 @@ def slots_board_section():
                          "remaining": avail["remaining"], "is_full": avail["is_full"]})
     board = pd.DataFrame(rows).sort_values(["date", "time", "activity"]).reset_index(drop=True)
     st.caption("remaining = capacity - booked - held. Held places are pending enquiries the bot told customers it is holding.")
+    st.html('<div class="pv-slots">' + "".join(slot_card(r) for r in board.to_dict("records")) + "</div>")
+    with st.expander("Slots board as a table"):
+        slots_table(board)
+
+
+def slot_card(r):
+    """One small card per slot. Everything is escaped: names come from the data file."""
+    when = r["date"]
+    try:
+        when = _date.fromisoformat(r["date"]).strftime("%a %d %b")
+    except ValueError:
+        pass
+    e = html.escape
+    left = "FULL" if r["is_full"] else f'{r["remaining"]} <small>left</small>'
+    return (f'<div class="pv-slot{" full" if r["is_full"] else ""}"><div class="act">{e(str(r["activity"]))}</div>'
+            f'<div class="when">{e(when)} · {e(str(r["time"]))}</div><div class="left">{left}</div>'
+            f'<div class="nums">cap {r["capacity"]} · booked {r["booked"]} · held {r["held"]}</div></div>')
+
+
+def slots_table(board):
     st.dataframe(
         board.style.apply(lambda r: [FULL_STYLE if r["is_full"] else ""] * len(r), axis=1),
         hide_index=True,
@@ -99,7 +113,7 @@ def slots_board_section():
 
 
 def returning_customers_section():
-    st.subheader("Returning customers")
+    st.subheader("Returning customers", anchor=False)
     customers = db.list_customers()
     if not customers:
         st.caption("No saved customers yet.")
@@ -118,6 +132,8 @@ def open_per_person_section():
         col.metric(who, n)
 
 
+_operator = load_data()["operator"]
+st.caption(f"{_operator['name']} · {_operator['location']}")
 open_per_person_section()
 slots_board_section()
 
@@ -125,7 +141,7 @@ selected = st.multiselect(
     "Filter by status",
     options=list(db.STATUSES),
     default=[s for s in db.STATUSES if s not in db.CLOSED_STATUSES],
-    help="Leave empty to show every enquiry.",
+    placeholder="Leave empty to show every enquiry",
 )
 rows = db.list_enquiries(selected or None)
 
@@ -149,20 +165,25 @@ def highlight_needs_owner(row):
     return [style] * len(row)
 
 
-st.subheader(f"Enquiries ({len(rows)}), newest first")
-st.dataframe(df.style.apply(highlight_needs_owner, axis=1), hide_index=True, width="stretch")
+st.subheader(f"Enquiries ({len(rows)}), newest first", anchor=False)
+st.dataframe(
+    df.style.apply(highlight_needs_owner, axis=1).map(lambda v: STATUS_CELL_STYLES.get(v, ""), subset=["status"]),
+    hide_index=True, width="stretch",
+)
 
-st.subheader("Actions")
+st.subheader("Actions", anchor=False)
 for r in rows:
-    with st.container(border=True):
+    with st.container(key=f"card-enquiry-{r['id']}"):
         info, b_confirm, b_release, b_done = st.columns([5, 1.2, 1.2, 1])
-        flag = "🔴 **Needs owner**" if r["status"] == "needs_owner" else f"`{r['status']}`"
-        if request_label(r):
-            flag += f" · :orange-badge[{request_label(r)}]"
         cancel_pending = r["status"] == "needs_owner" and r.get("request_kind") == "cancel"
         holding = f"Holding {r['hold']} place{'' if r['hold'] == 1 else 's'}" if r["hold"] else "Holding no places"
+        # Pills hold only fixed labels (status, request kind); customer text stays in the markdown below.
+        card_pills = [ui.status_pill(r["status"])]
+        if request_label(r):
+            card_pills.append(ui.pill(request_label(r), "request" if cancel_pending or r["status"] == "needs_owner" else "muted"))
+        ui.pills(*card_pills, container=info)
         info.markdown(
-            f"{flag} · #{r['id']} · {r['created_at']} · **{holding}**  \n"
+            f"#{r['id']} · {r['created_at']} · **{holding}**  \n"
             f"**{r['customer_name'] or '(no name)'}** · {r['phone'] or '(no phone)'} · "
             f"{r['activity'] or '-'} {r['date'] or ''} {r['time'] or ''} · group {r['group_size'] or '-'}  \n"
             f"Asked: {r['summary'] or '-'}  \n"
