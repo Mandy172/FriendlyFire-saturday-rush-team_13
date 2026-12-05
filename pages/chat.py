@@ -43,17 +43,53 @@ def current_toggle():
     return TONE_LABELS.get(st.session_state.get("tone_toggle") or "Auto", "auto")
 
 
-if chat.TONE_MODE:
-    if "saved_tone" not in st.session_state:
-        st.session_state.saved_tone = db.get_tone_pref(customer["phone"])  # starting point for Auto
-    if "tone_toggle" not in st.session_state:
-        st.session_state.tone_toggle = "Auto"
-    if st.session_state.pop("tone_force_plain", False):  # set below when the customer asked for plain answers
-        st.session_state.tone_toggle = "Straight answers"
+if "messages" not in st.session_state:
+    st.session_state.messages = []  # each item: {"role": "user" | "assistant", "content": str}
+
+
+def customer_texts():
+    """The customer's own messages for the model-side logic (Squad Story requests are left out)."""
+    return [m["content"] for m in chat.model_history(st.session_state.messages) if m["role"] == "user"]
+
+
+def current_story_source():
+    """Newest holding / owner-confirmed enquiry for this phone, else the last plan stored for this chat. Read only."""
+    return chat.story_source(customer["phone"], st.session_state.get("story_plan"), customer_texts())
+
+
+def add_story_turn(index_offset=0):
+    """Answer a Squad Story request in code: no model call, no hold, no database write. The answer is saved in the
+    chat (marked local, so it is never sent to the model) and the viewer opens under it."""
+    text, plan = chat.story_reply(current_story_source())
+    message = {"role": "assistant", "content": text, "local": True}
+    if plan:
+        message["plan"] = plan
+        st.session_state.story = {"index": len(st.session_state.messages) + index_offset, "page": 0, "shuffle": 0}
+    return message
+
+
+def open_story_from_button():
+    st.session_state.messages.append(add_story_turn())
+
+
+if chat.TONE_MODE or chat.SQUAD_STORY:
+    if chat.TONE_MODE:
+        if "saved_tone" not in st.session_state:
+            st.session_state.saved_tone = db.get_tone_pref(customer["phone"])  # starting point for Auto
+        if "tone_toggle" not in st.session_state:
+            st.session_state.tone_toggle = "Auto"
+        if st.session_state.pop("tone_force_plain", False):  # set below when the customer asked for plain answers
+            st.session_state.tone_toggle = "Straight answers"
     with st.container(key="tone-bar", horizontal=True, vertical_alignment="center"):
-        st.caption("Replies", width="content")
-        st.segmented_control("Reply style", list(TONE_LABELS), key="tone_toggle", on_change=tone_picked,
-                             label_visibility="collapsed")
+        if chat.TONE_MODE:
+            st.caption("Replies", width="content")
+            st.segmented_control("Reply style", list(TONE_LABELS), key="tone_toggle", on_change=tone_picked,
+                                 label_visibility="collapsed")
+        if chat.SQUAD_STORY:
+            has_source = current_story_source() is not None
+            st.button("Squad Story", key="story-top", disabled=not has_source, on_click=open_story_from_button)
+            if not has_source:
+                st.caption("Book something first", width="content")
 
 # The customer's own number as it may appear in a message (spaces, dashes, +91 or 0 prefix allowed).
 PHONE_RE = re.compile(r"(?:\+91[\s-]*|\b0)?" + r"[\s-]*".join(customer["phone"]) + r"\b")
@@ -85,8 +121,6 @@ def greeting():
     return f"Hi {first_name}, welcome to {OPERATOR['name']}! Ask me about activities, prices or available dates."
 
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []  # each item: {"role": "user" | "assistant", "content": str}
 if "greeting" not in st.session_state:
     st.session_state.greeting = greeting()  # shown only; not sent to the model
 
@@ -105,10 +139,11 @@ def meme_png(situation):
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
-def story_assets(activity_ids, people, date, time, held, budget, squad, mode, punchline, shuffle, broke, fonts):
+def story_assets(activity_ids, people, date, time, held, budget, squad, mode, punchline, shuffle, broke, fonts,
+                 status=None):
     """Meters, anthem, Squad Card PNG and the story HTML, cached by the plan's values, the squad name and the
     shuffle count (fonts: which font files exist, so adding one refreshes the card)."""
-    plan = story.build_plan(list(activity_ids), people, date, time, held, budget)
+    plan = story.build_plan(list(activity_ids), people, date, time, held, budget, status=status)
     meters = story.hype_meters(plan, squad)
     anthem = story.pick_anthem(plan, squad, shuffle=shuffle, broke=broke)
     card = story.render_card(plan, squad, meters, anthem)
@@ -134,7 +169,11 @@ def shuffle_anthem():
 
 def story_viewer(message, index):
     raw = message["plan"]
-    plan = story.build_plan(raw["activity_ids"], raw["people"], raw["date"], raw["time"], raw["held"], raw["budget"])
+    if not raw.get("people"):  # group size not known: ask, never invent it
+        st.markdown(chat.STORY_ASK_GROUP)
+        return
+    plan = story.build_plan(raw["activity_ids"], raw["people"], raw["date"], raw["time"], raw["held"], raw["budget"],
+                            status=raw.get("status"))
     if plan is None:
         return
     mode = "fun" if message.get("punchline") else "plain"
@@ -148,7 +187,7 @@ def story_viewer(message, index):
         plan, meters, anthem, card = story_assets(
             tuple(plan["activity_ids"]), plan["people"], plan["date"], plan["time"], plan["held"], plan["budget"],
             squad, mode, punchline, viewer.get("shuffle", 0), message.get("meme") == "broke",
-            tuple(story.missing_fonts()))
+            tuple(story.missing_fonts()), plan["status"])
         show_story(story.story_html(plan, squad, mode, punchline, meters, anthem, card,
                                     start_page=viewer.get("page", 0)))
         with st.container(key=f"story-controls-{index}", horizontal=True, horizontal_alignment="center"):
@@ -192,49 +231,65 @@ if not st.session_state.messages:
 typed = st.chat_input(f"Ask {ui.display_name(OPERATOR['name'])} about activities, dates and prices...")
 if prompt := (typed or suggested or spoken):
     suggestions.empty()
-    st.session_state.messages.append({"role": "user", "content": prompt})
+    # "squad story", "story card", ...: answered in code before any model call (SQUAD_STORY only).
+    story_turn = chat.SQUAD_STORY and chat.is_story_request(prompt)
+    user_message = {"role": "user", "content": prompt}
+    if story_turn:
+        user_message["local"] = True  # kept in the chat, never sent to the model
+    st.session_state.messages.append(user_message)
     with st.chat_message("user"):
         st.markdown(shown(prompt))
 
-    tone_now = None
-    if chat.TONE_MODE:
-        toggle = current_toggle()
-        if tone_dial.explicit_plain_request(prompt):
-            # The customer's own explicit words: saved, and the selector follows if it was on Make it fun.
-            db.set_tone_pref(customer["phone"], "plain")
-            st.session_state.saved_tone = "plain"
-            if toggle == "fun":
-                toggle = "plain"
-                st.session_state.tone_force_plain = True
-        user_messages = [m["content"] for m in st.session_state.messages if m["role"] == "user"]
-        tone_now = tone_dial.read_tone(user_messages, toggle, st.session_state.saved_tone,
-                                       group_size=chat.chat_facts(user_messages)[2])
+    if story_turn:
+        message = add_story_turn(index_offset=0)
+        with st.chat_message("assistant"):
+            st.markdown(message["content"])
+            render_extras(message, len(st.session_state.messages))
+        st.session_state.messages.append(message)
+        voice.say(message["content"])  # spoken turns only
+    else:
+        tone_now = None
+        if chat.TONE_MODE:
+            toggle = current_toggle()
+            if tone_dial.explicit_plain_request(prompt):
+                # The customer's own explicit words: saved, and the selector follows if it was on Make it fun.
+                db.set_tone_pref(customer["phone"], "plain")
+                st.session_state.saved_tone = "plain"
+                if toggle == "fun":
+                    toggle = "plain"
+                    st.session_state.tone_force_plain = True
+            user_messages = customer_texts()
+            tone_now = tone_dial.read_tone(user_messages, toggle, st.session_state.saved_tone,
+                                           group_size=chat.chat_facts(user_messages)[2])
 
-    with st.chat_message("assistant"):
-        try:
-            with st.spinner("Thinking..."):
-                if chat.TONE_MODE or chat.SQUAD_STORY:
-                    details = chat.get_reply_details(st.session_state.messages, customer=customer, tone=tone_now)
-                else:
-                    details = {"reply": chat.get_reply(st.session_state.messages, customer=customer)}
-        except Exception as e:  # last resort: never crash, never show raw errors to the customer
-            chat._log(f"Unexpected chat error: {type(e).__name__}: {e}")
-            details = {"reply": chat.ERROR_MESSAGE}
-        reply = details["reply"]
-        st.markdown(shown(reply))
-        message = {"role": "assistant", "content": reply}
-        if details.get("punchline"):
-            message["punchline"] = details["punchline"]
-        if details.get("meme_situation"):
-            message["meme"] = details["meme_situation"]  # at most one meme card per reply
-        if details.get("plan"):
-            message["plan"] = details["plan"]
-        render_extras(message, len(st.session_state.messages))
+        with st.chat_message("assistant"):
+            try:
+                with st.spinner("Thinking..."):
+                    if chat.TONE_MODE or chat.SQUAD_STORY:
+                        details = chat.get_reply_details(st.session_state.messages, customer=customer, tone=tone_now)
+                    else:
+                        details = {"reply": chat.get_reply(st.session_state.messages, customer=customer)}
+            except Exception as e:  # last resort: never crash, never show raw errors to the customer
+                chat._log(f"Unexpected chat error: {type(e).__name__}: {e}")
+                details = {"reply": chat.ERROR_MESSAGE}
+            reply = details["reply"]
+            st.markdown(shown(reply))
+            message = {"role": "assistant", "content": reply}
+            if details.get("punchline"):
+                message["punchline"] = details["punchline"]
+            if details.get("meme_situation"):
+                message["meme"] = details["meme_situation"]  # at most one meme card per reply
+            if details.get("plan"):
+                message["plan"] = details["plan"]
+                st.session_state.story_plan = details["plan"]  # a story source for this chat (hold or priced plan)
+            render_extras(message, len(st.session_state.messages))
 
-    st.session_state.messages.append(message)
-    # Spoken turns only: plays the reply in the voice panel. Only the guarded reply is spoken (never the punchline
-    # or meme). say() reruns by itself on a spoken turn, so it must come before the tone rerun below; the pending
-    # tone_force_plain flag is still applied at the top of that rerun.
-    voice.say(shown(reply))
-    if st.session_state.get("tone_force_plain"):
-        st.rerun()  # redraw the selector as "Straight answers"
+        st.session_state.messages.append(message)
+        # Spoken turns only: plays the reply in the voice panel. Only the guarded reply is spoken (never the punchline
+        # or meme). say() reruns by itself on a spoken turn, so it must come before the tone rerun below; the pending
+        # tone_force_plain flag is still applied at the top of that rerun.
+        voice.say(shown(reply))
+        if st.session_state.get("tone_force_plain"):
+            st.rerun()  # redraw the selector as "Straight answers"
+        if chat.SQUAD_STORY and not has_source and current_story_source() is not None:
+            st.rerun()  # this turn made a booking or plan: enable the Squad Story button at the top

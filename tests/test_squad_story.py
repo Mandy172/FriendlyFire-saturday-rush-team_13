@@ -205,7 +205,7 @@ class PlanDetection(unittest.TestCase):
                                    client=_env.reply_with("Lake Kayaking is Rs 500 per person, Rs 2,000 for 4."),
                                    customer=CUSTOMER, tone=None)
         self.assertEqual(d["plan"], {"activity_ids": ["kayaking"], "people": 4, "date": None, "time": None,
-                                     "held": 0, "budget": 5000})
+                                     "held": 0, "budget": 5000, "status": None})
 
     def test_held_booking_gives_plan(self):
         def script(tools, **_):

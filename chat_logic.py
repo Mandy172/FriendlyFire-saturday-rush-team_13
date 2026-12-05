@@ -1091,6 +1091,7 @@ def get_reply_details(history, client=None, sleep=_sleep, customer=None, tone=No
     customer: {"name", "phone"} of the logged-in customer (from session state). Their saved record is looked up
     here, in code, so the prompt already has their last request, and every tool uses this phone and name.
     Logs "model requests this turn: N" to the terminal for every customer message."""
+    history = model_history(history)  # Squad Story turns are answered in code and never sent to the model
     counter = RequestCounter()
     turn = TurnLog()
     response = None
@@ -1175,7 +1176,8 @@ def plan_from_reply(reply, turn, customer_messages):
     if turn.held and _find_activity(turn.held["activity"]):
         held = turn.held
         return {"activity_ids": [held["activity"]], "people": held["group_size"] or held["hold"],
-                "date": held["date"] or None, "time": held["time"] or None, "held": held["hold"], "budget": budget}
+                "date": held["date"] or None, "time": held["time"] or None, "held": held["hold"], "budget": budget,
+                "status": "confirmed_by_data"}
     if not PRICE_RE.search(reply or ""):
         return None
     ids = [a["id"] for a in _activities_in(reply) if _price_shown(reply, a["price_per_person_inr"])]
@@ -1184,8 +1186,8 @@ def plan_from_reply(reply, turn, customer_messages):
     activity = _find_activity(ids[0])
     slot_dates = {s["date"] for s in activity["slots"]}
     plan_date = next((d for d in ISO_DATE_RE.findall(reply) if d in slot_dates), None)
-    return {"activity_ids": ids, "people": size or max(len(ages), 1), "date": plan_date, "time": None,
-            "held": 0, "budget": budget}
+    return {"activity_ids": ids, "people": size or len(ages) or None, "date": plan_date, "time": None,
+            "held": 0, "budget": budget, "status": None}  # people None: group size not known yet
 
 
 def _extras(reply, turn, history, tone, is_error, guard_reason):
@@ -1214,3 +1216,63 @@ def _extras(reply, turn, history, tone, is_error, guard_reason):
     if SQUAD_STORY and not is_error and not rules_no and not turn.owner_bound and not guard_reason:
         out["plan"] = plan_from_reply(reply, turn, customer_messages)
     return out
+
+
+# ---------- Squad Story requests: answered in code, never by the model ----------
+
+# "squad story", "make my squad story", "Squad story?", "story card", "trip story", "share card", "make my card",
+# "my story" and common typos of "squad story". Case-insensitive.
+STORY_INTENT_RE = re.compile(
+    r"\b(?:s+q+u*a+d+|sqaud|suqad|squda)\s*-?\s*(?:story|stroy|sotry|storey|stoy|stry|storie)\b"
+    r"|\bmake\s+my\s+(?:squad\s+)?(?:story|card)\b|\bmy\s+story\b|\bstory\s*card\b|\btrip\s+story\b"
+    r"|\bshare\s*card\b", re.I)
+STORY_REQUEST_MAX_WORDS = 8  # a longer message is a real question that happens to mention a story: the model answers
+STORY_SHOWN = "Here's your Squad Story."
+STORY_ASK_GROUP = "Tell me the activity, date and how many of you, and I'll make your story."
+STORY_NO_SOURCE = ("Book or plan something first, then I can make your Squad Story. "
+                   "Try: Rafting on 13 Dec for 4 people.")
+STORY_STATUSES = ("confirmed_by_data", "confirmed_by_owner")  # holding, or confirmed by the owner
+
+
+def is_story_request(text):
+    """True for a short message asking for the Squad Story (checked in code before any model call)."""
+    text = (text or "").strip()
+    return bool(text) and len(text.split()) <= STORY_REQUEST_MAX_WORDS and STORY_INTENT_RE.search(text) is not None
+
+
+def model_history(history):
+    """The chat without Squad Story turns (marked "local"): those are answered in code and never sent to the model,
+    the reply guard or the tone dial."""
+    return [m for m in history if not m.get("local")]
+
+
+def booking_story_source(phone):
+    """The customer's newest enquiry that is holding places or confirmed by the owner (never released, done,
+    cancel-requested or sent to the owner), as story plan values. Read only. None if there is none."""
+    key = db.normalize_phone(phone)
+    if not key:
+        return None
+    for row in db.list_enquiries(STORY_STATUSES):  # newest first
+        if row["phone"] == key and _find_activity(row["activity"]):
+            return {"activity_ids": [row["activity"]], "people": row["group_size"] or None, "date": row["date"] or None,
+                    "time": row["time"] or None, "held": row["hold"] or 0, "budget": None, "status": row["status"]}
+    return None
+
+
+def story_source(phone, session_plan=None, customer_messages=()):
+    """Where the story comes from: the newest holding / owner-confirmed enquiry for this phone, else the last plan or
+    held booking stored for this chat. A budget the customer stated in this chat is added for the "under budget"
+    line. None if there is neither."""
+    source = booking_story_source(phone) or (dict(session_plan) if session_plan else None)
+    if source and source.get("budget") is None:
+        source["budget"] = budget_from_messages(customer_messages)
+    return source
+
+
+def story_reply(source):
+    """(reply text, plan or None) for a Squad Story request, written in code."""
+    if not source:
+        return STORY_NO_SOURCE, None
+    if not source.get("people"):
+        return STORY_ASK_GROUP, None
+    return STORY_SHOWN, source

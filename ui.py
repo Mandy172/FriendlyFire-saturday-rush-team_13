@@ -124,7 +124,9 @@ CSS = f"""
 .stApp .st-key-account-bar .stButton > button {{ padding: .25rem .9rem; min-height: 0; }}
 
 /* ---------- tone selector on the chat page (segmented control): same border, shadow and red as our buttons ---------- */
-.stApp .st-key-tone-bar {{ margin: .1rem 0 .4rem; gap: .6rem; }}
+.stApp .st-key-tone-bar {{ margin: .1rem 0 .4rem; gap: .6rem; flex-wrap: wrap; }}
+.stApp .st-key-tone-bar .st-key-story-top .stButton > button, .stApp .st-key-story-top button {{ min-height: 0;
+  padding: .35rem .9rem; box-shadow: 4px 4px 0 {INK}; }}
 .stApp .st-key-tone-bar [data-testid="stCaptionContainer"] {{ color: {INK}; font-weight: 700; }}
 .stApp .st-key-tone-bar [data-testid="stButtonGroup"] {{ border: 2px solid {INK}; border-radius: 14px;
   box-shadow: 4px 4px 0 {INK}; background: {WHITE}; overflow: hidden; width: fit-content; max-width: 100%; }}
