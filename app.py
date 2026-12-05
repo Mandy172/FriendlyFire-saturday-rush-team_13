@@ -13,13 +13,15 @@ from google.genai import types
 import db
 
 # Primary model first, then fallbacks. Add fallback model names here later.
-MODELS = ["gemini-3.5-flash-lite"]
+MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
 # Waits before retry 1, 2 and 3 on each model (plus a little jitter), by error type.
 RETRY_WAITS_SECONDS = {
     "unavailable": (1, 2, 4),     # 503 / UNAVAILABLE: short overload, clears quickly
     "rate_limited": (5, 10, 20),  # 429: per-minute limits reset after a minute, so wait longer
 }
 MAX_RETRIES = 3
+# Fallback models (every model after the first) get one quick retry, then we move on.
+FALLBACK_WAITS_SECONDS = (2,)
 BUSY_MESSAGE = "We're getting a lot of messages right now. Please send that again in a few seconds."
 ERROR_MESSAGE = "Sorry, something went wrong on our side. Please try again in a moment."
 
@@ -69,20 +71,23 @@ def build_system_prompt(data):
     today = _today()
     return f"""You are the enquiry assistant for {name}. Today is {today.strftime("%A")}, {today.isoformat()}.
 
-START OF EVERY CONVERSATION
-- Before anything else, greet the customer briefly and ask for their name and phone (WhatsApp) number. Answer other questions only after you have both.
+NAME AND PHONE
+- Do NOT ask for name and phone at the start. Answer information and availability questions straight away, using tools as needed.
+- Ask for name and phone (WhatsApp) number only when the customer wants to book, change or cancel something, or when something needs the owner (see OWNER REQUESTS).
+- The phone must be a 10-digit number (+91 or a leading 0 is fine). If a tool says the phone is missing or invalid, ask for a valid 10-digit number.
 - As soon as you have the phone number, call lookup_customer.
 - Returning customer: greet them by name, mention what they asked last time (activity, date, group size, and any useful notes), and ask whether they want to continue with that or change it.
-- New customer: welcome them and ask what they would like to do.
+- New customer: welcome them and carry on with what they asked.
 
 DATES
 - Never work out dates, weekdays or relative days yourself. Do not decide that a date is "today", "tomorrow", "this Saturday" or "next week". Only use the weekday and relative_label that check_slots returns, and always say dates with them, e.g. "Saturday 2026-12-12 (in 7 days)".
 - If the customer says "today", "tomorrow" or a weekday, call check_slots without a date and use its "today" / "tomorrow" entries and the weekday of each date. If that day has no slots (has_slots false, or no date with that weekday in the results), say clearly there are no slots on that day and offer the next dates that do, with their labels. If a weekday could mean more than one date, ask which date they mean.
+- Whenever you list several dates, list them in chronological order, earliest first.
 
-ORDER OF QUESTIONS (after name and phone)
+ORDER OF QUESTIONS
 - Call check_slots only when the customer asks about dates, times or availability, or clearly wants to book (e.g. "I want rafting", "can we go Saturday"). Then call it straight away, with no date if they have not given one, and offer the upcoming dates and times that have places left ("remaining" above 0).
 - Information-only questions (price, duration, age/weight limits, safety notes, what to bring, policies): answer from the DATA below WITHOUT calling any tool.
-- Then ask, in this order: 1) the date or slot, 2) the group size, 3) ages, and weights if the activity has a weight limit. Do NOT ask for ages or weights before the date/slot and group size, even if the customer volunteers names or other details first (keep any details they gave).
+- When they want to book, ask, in this order: 1) the date or slot, 2) the group size, 3) ages, and weights if the activity has a weight limit, and their name and phone if you do not have them yet. Do NOT ask for ages or weights before the date/slot and group size, even if the customer volunteers names or other details first (keep any details they gave).
 - If the group size changes during the conversation (e.g. 4 becomes 2), always use the latest number, mention the change ("Got it, 2 people now"), and use it in the next save_enquiry.
 
 CUSTOMER MEMORY
@@ -92,7 +97,7 @@ CUSTOMER MEMORY
 RULES
 - Only state prices, durations, age/weight limits, safety notes and policies that appear in the DATA below. Never invent or estimate them.
 - Never promise refunds, discounts or special prices, safety clearance for medical conditions, pregnancy or injuries, or anything about the weather.
-- For those topics, for anything in "escalate_to_owner", for anything not in the DATA, or whenever you are unsure, say: "The owner will confirm this with you on WhatsApp."
+- For those topics, for anything in "escalate_to_owner", and for anything not in the DATA, follow OWNER REQUESTS below.
 - Missing information is never "unsure": a missing date, time, group size, ages or weights must NEVER cause an owner handoff or needs_owner. Ask the customer for it instead.
 - Never say there are no slots, that no time slots are listed, or that availability is unknown, unless check_slots returned no slots in THIS turn. If you have not called check_slots this turn, call it before answering.
 - Availability: places are held by other customers' pending enquiries and this changes during the day. Only quote availability from a check_slots call made in the CURRENT turn; never reuse numbers from earlier in the conversation. The only availability number you may use is "remaining" (not capacity, booked or held). Once you have the customer's phone, pass it to check_slots as exclude_phone.
@@ -106,9 +111,17 @@ RULES
   "capacity": apologise briefly, give the real number of places left from the error, offer the slots in slots_that_fit, and save again only when they pick a slot that fits, or they explicitly ask the owner to arrange it (needs_owner true).
 - Only if the customer explicitly refuses to give ages/weights after you have asked (not merely leaves them out; then ask again), you may pass the enquiry to the owner: call save_enquiry with needs_owner true and state in "summary" that the ages and/or weights were not provided. Tell the customer the owner will confirm on WhatsApp. Never say the group meets the limits.
 - Saving enquiries: you must have the customer's name and phone number before calling save_enquiry. If they later change the group size, time or details for the same activity and date, call save_enquiry again: it updates their existing enquiry instead of creating a duplicate.
-  Set needs_owner to true only for refunds, safety or medical questions, weather, discounts, complaints, an explicit request for the owner to arrange an exception, an explicit refusal to give ages/weights, and anything you could not confirm from the DATA or a tool. Groups of 10 or more are sent to the owner automatically.
+  Set needs_owner to true only for an explicit request for the owner to arrange an exception for this booking (after save_enquiry refused it) or an explicit refusal to give ages/weights. Groups of 10 or more are sent to the owner automatically.
   In "promised", write exactly what you told the customer.
 - Holds, not bookings: places are only held provisionally until the owner confirms. Never say "booked" or "confirmed". When save_enquiry returns a hold, say exactly: "I've held N places for you at <time> on <date>. The owner will confirm on WhatsApp." When it returns hold 0, say you have passed the enquiry to the owner, who will reply on WhatsApp, and do not say any places are held.
+
+OWNER REQUESTS
+- For a cancellation, a refund, weather, a medical or safety question, an exception, a discount or complaint, and any question you cannot answer from the DATA: ask for name and phone if you do not have them, then call request_owner_action with the matching kind ("cancel", "refund", "weather", "medical", "exception", "question", "other") and a short summary.
+  Exception to a limit or to the places left for a booking that save_enquiry refused: use save_enquiry with needs_owner true instead (it records who and why).
+- Cancellations: places stay held until the owner decides. Say the request has been passed to the owner, never that it is cancelled.
+- You may say you have passed something to the owner ONLY if request_owner_action or save_enquiry returned saved true in THIS turn. If you did not call one of them this turn, or it returned saved false, you must not claim to have passed anything on: follow its error instead (e.g. ask for a valid phone number).
+- Never answer these topics yourself.
+
 - Be short, friendly and clear. Prices are in INR.
 
 DATA
@@ -183,7 +196,7 @@ def check_slots(activity_id: str, date: Optional[str] = None, exclude_phone: Opt
             result["message"] = (f"No slots on {labelled(date)}. Next dates with slots: "
                                  f"{', '.join(labelled(d) for d in upcoming)}. Offer these instead." if upcoming else
                                  f"No slots on {labelled(date)}, and {activity['name']} has no upcoming slots on any "
-                                 "date. The owner will confirm on WhatsApp.")
+                                 "date. Tell the customer clearly.")
         return result
 
     # Today and tomorrow, so the model can answer "today"/"tomorrow" without working out dates itself.
@@ -196,7 +209,7 @@ def check_slots(activity_id: str, date: Optional[str] = None, exclude_phone: Opt
     ]
     if not upcoming:
         result["message"] = (f"{activity['name']} has no upcoming slots on any date. "
-                             "Tell the customer clearly; the owner will confirm on WhatsApp.")
+                             "Tell the customer clearly.")
     elif all(slot["is_full"] for d in result["dates"] for slot in d["slots"]):
         result["message"] = "Every upcoming slot listed here is full."
     return result
@@ -348,28 +361,30 @@ def save_enquiry(
 
     Args:
         customer_name: Customer's name.
-        phone: Customer's phone / WhatsApp number.
+        phone: Customer's 10-digit phone / WhatsApp number (spaces, dashes, +91 or a leading 0 are fine).
         activity: Activity id, e.g. "rafting", "kayaking", "zipline", "camping". Empty string if none.
         date: Requested date in YYYY-MM-DD format. Empty string if not known.
         time: Requested slot time exactly as check_slots returned it, e.g. "11:00". Empty string if not known.
         group_size: Number of people.
         summary: Short summary of what the customer asked for.
         promised: What you told the customer, including any prices, slots or limits you stated.
-        needs_owner: True for refunds, safety or medical questions, weather, discounts, complaints, the customer
-            explicitly asking the owner to arrange an exception (to a limit or to the places left), or anything you
-            could not confirm from the data or tools. Saves as needs_owner with no places held.
+        needs_owner: True only when the customer explicitly asks the owner to arrange an exception for THIS
+            booking (to a limit or to the places left), or explicitly refuses to give ages/weights. Saves as
+            needs_owner with no places held. Refunds, cancellations, weather, medical and other questions for the
+            owner go to request_owner_action instead.
         ages: Age in years of each person, e.g. [18, 19, 20, 21]. Required for activities with an age limit.
         weights_kg: Weight in kg of each person, same order as ages. Required for activities with a weight limit.
 
     Returns:
-        saved true/false. If false, nothing was written and "reason" is "rules", "missing_info" or "capacity":
-        follow the error message (failing_people / missing_info / slots_that_fit explain why).
+        saved true/false. If false, nothing was written and "reason" is "phone", "rules", "missing_info" or
+        "capacity": follow the error message (failing_people / missing_info / slots_that_fit explain why).
         If true: status and hold (places held for this customer).
     """
-    phone = db.normalize_phone(phone)
-    if not phone:
-        # The phone is the idempotency key (phone + activity + date). Without it every call would insert a new row.
-        return {"saved": False, "error": "Not saved: ask the customer for their phone number first."}
+    # The phone is the idempotency key (phone + activity + date): it must be a valid 10-digit number.
+    problem = db.phone_error(phone)
+    if problem:
+        return {"saved": False, "reason": "phone", "error": f"Not saved: {problem}"}
+    phone = db.valid_phone(phone)
     group_size = group_size or 0
     slot = _find_slot(activity, date, time)
     if slot is not None:
@@ -514,7 +529,7 @@ def save_customer_memory(
     Call after each enquiry or change. Always pass the full latest values, not only the changed ones.
 
     Args:
-        phone: Customer's phone / WhatsApp number.
+        phone: Customer's 10-digit phone / WhatsApp number.
         name: Customer's name.
         last_activity: Activity id of the latest enquiry, e.g. "rafting". Empty string if none.
         last_date: Date of the latest enquiry in YYYY-MM-DD format. Empty string if none.
@@ -524,14 +539,48 @@ def save_customer_memory(
     Returns:
         The saved customer record.
     """
+    problem = db.phone_error(phone)
+    if problem:
+        return {"saved": False, "error": f"Not saved: {problem}"}
     try:
-        record = db.upsert_customer(phone, name, last_activity, last_date, last_group_size, notes)
+        record = db.upsert_customer(db.valid_phone(phone), name, last_activity, last_date, last_group_size, notes)
     except ValueError as e:
         return {"saved": False, "error": str(e)}
     return {"saved": True, "customer": record}
 
 
-TOOLS = [check_slots, check_rules, save_enquiry, lookup_customer, save_customer_memory]
+def request_owner_action(name: str, phone: str, kind: str, summary: str) -> dict:
+    """Pass something only the owner can handle to the owner: a cancellation, refund, weather or medical
+    question, an exception, or any question the data cannot answer. Needs a valid phone number.
+    For kind "cancel", if the customer has an enquiry holding places, that enquiry is marked for the owner
+    (places stay held until the owner decides). Calling again with the same details changes nothing.
+
+    Args:
+        name: Customer's name.
+        phone: Customer's 10-digit phone / WhatsApp number (spaces, dashes, +91 or a leading 0 are fine).
+        kind: One of "cancel", "refund", "weather", "medical", "exception", "question", "other".
+        summary: Short summary of what the customer wants, in their terms, e.g. "cancel rafting on 12 Dec, plans changed".
+
+    Returns:
+        saved true with action ("cancel_requested", "created" or "unchanged") and enquiry_id: only then may you
+        tell the customer it has been passed to the owner. saved false: nothing was passed on; follow "error".
+    """
+    problem = db.phone_error(phone)
+    if problem:
+        return {"saved": False, "error": f"Not passed to the owner: {problem}"}
+    if kind not in db.REQUEST_KINDS:
+        return {"saved": False, "error": f"Not passed to the owner: kind must be one of {', '.join(db.REQUEST_KINDS)}."}
+    if not (summary or "").strip():
+        return {"saved": False, "error": "Not passed to the owner: give a short summary of the request."}
+    action, enquiry_id, hold = db.request_owner_action(name, db.valid_phone(phone), kind, summary)
+    message = "Passed to the owner, who will reply on WhatsApp."
+    if action == "cancel_requested" or (action == "unchanged" and kind == "cancel" and hold):
+        message = (f"Cancellation request passed to the owner. The {_places(hold)} stay held until the owner "
+                   "decides; the owner will reply on WhatsApp. Do not say it is cancelled.")
+    return {"saved": True, "action": action, "enquiry_id": enquiry_id, "message": message}
+
+
+TOOLS = [check_slots, check_rules, save_enquiry, lookup_customer, save_customer_memory, request_owner_action]
 
 st.set_page_config(page_title="Pavana Adventure Desk", page_icon="🏕️")
 st.title("Pavana Adventure Desk")
@@ -594,12 +643,15 @@ def _tools_used(response):
 
 
 def generate_with_retry(client, contents, config, models=None, sleep=_sleep, counter=None):
-    """Try each model in order. On 503 / UNAVAILABLE retry the same model up to 3 times (waits ~1s, 2s, 4s); on 429
-    wait ~5s, 10s, 20s instead (the wait for each retry follows the error just received). Then move to the next model. Returns the response, or None if every model stayed busy.
+    """Try each model in order. The first model gets the full retries: on 503 / UNAVAILABLE up to 3 retries
+    (waits ~1s, 2s, 4s), on 429 ~5s, 10s, 20s (each wait follows the error just received). Each fallback model
+    gets one quick retry (~2s) before moving on. Returns the response, or None if every model stayed busy.
     Other errors are raised. A retry re-runs the whole exchange, tool calls included, so every tool must be safe
     to repeat: save_enquiry is idempotent per phone + activity + date."""
-    for model in models or MODELS:
-        for attempt in range(MAX_RETRIES + 1):
+    for index, model in enumerate(models or MODELS):
+        is_primary = index == 0
+        retries = MAX_RETRIES if is_primary else len(FALLBACK_WAITS_SECONDS)
+        for attempt in range(retries + 1):
             try:
                 if counter is not None:
                     counter.calls += 1
@@ -609,9 +661,10 @@ def generate_with_retry(client, contents, config, models=None, sleep=_sleep, cou
                 if kind is None:
                     raise
                 _log(f"Gemini {model} attempt {attempt + 1} failed ({kind}): {type(e).__name__}: {e}")
-                if attempt < MAX_RETRIES:
-                    sleep(RETRY_WAITS_SECONDS[kind][attempt] + random.uniform(0, 0.3))
-        _log(f"Gemini {model}: still failing after {MAX_RETRIES} retries; trying next model if any")
+                if attempt < retries:
+                    wait = RETRY_WAITS_SECONDS[kind][attempt] if is_primary else FALLBACK_WAITS_SECONDS[attempt]
+                    sleep(wait + random.uniform(0, 0.3))
+        _log(f"Gemini {model}: still failing after {retries} retries; trying next model if any")
     return None
 
 
