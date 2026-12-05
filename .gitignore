@@ -219,5 +219,12 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
-# Streamlit
+# Streamline
 .streamlit/secrets.toml
+venv/
+.env
+.streamlit/secrets.toml
+venv/
+.env
+.streamlit/secrets.toml
+__pycache__/
