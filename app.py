@@ -1,5 +1,8 @@
 import json
-from datetime import date, datetime
+import random
+import sys
+from datetime import date, datetime, timedelta
+from time import sleep as _sleep
 from pathlib import Path
 from typing import Optional
 
@@ -9,7 +12,33 @@ from google.genai import types
 
 import db
 
-MODEL = "gemini-3.5-flash-lite"
+# Primary model first, then fallbacks. Add fallback model names here later.
+MODELS = ["gemini-3.5-flash-lite"]
+RETRY_WAITS_SECONDS = (1, 2, 4)  # waits before retry 1, 2 and 3 on each model (plus a little jitter)
+BUSY_MESSAGE = "We're getting a lot of messages right now. Please send that again in a few seconds."
+ERROR_MESSAGE = "Sorry, something went wrong on our side. Please try again in a moment."
+
+
+def _today():
+    """The single source of 'today' for the prompt and all date labels (tests can replace it)."""
+    return datetime.now().date()
+
+
+def date_info(iso_date):
+    """Weekday, days_from_today and a relative label, computed in Python so the model never guesses them."""
+    d = date.fromisoformat(iso_date)
+    days = (d - _today()).days
+    if days == 0:
+        label = "today"
+    elif days == 1:
+        label = "tomorrow"
+    elif days == -1:
+        label = "yesterday"
+    elif days > 1:
+        label = f"in {days} days"
+    else:
+        label = f"{-days} days ago"
+    return {"date": iso_date, "weekday": d.strftime("%A"), "days_from_today": days, "relative_label": label}
 DATA_PATH = Path(__file__).parent / "data" / "resort.json"
 
 
@@ -32,13 +61,23 @@ def build_system_prompt(data):
         "escalate_to_owner": data["escalate_to_owner"],
     }
     name = data["operator"]["name"]
-    return f"""You are the enquiry assistant for {name}. Today is {date.today().isoformat()}.
+    today = _today()
+    return f"""You are the enquiry assistant for {name}. Today is {today.strftime("%A")}, {today.isoformat()}.
 
 START OF EVERY CONVERSATION
 - Before anything else, greet the customer briefly and ask for their name and phone (WhatsApp) number. Answer other questions only after you have both.
 - As soon as you have the phone number, call lookup_customer.
 - Returning customer: greet them by name, mention what they asked last time (activity, date, group size, and any useful notes), and ask whether they want to continue with that or change it.
 - New customer: welcome them and ask what they would like to do.
+
+DATES
+- Never work out dates, weekdays or relative days yourself. Do not decide that a date is "today", "tomorrow", "this Saturday" or "next week". Only use the weekday and relative_label that check_slots returns, and always say dates with them, e.g. "Saturday 2026-12-12 (in 7 days)".
+- If the customer says "today", "tomorrow" or a weekday, call check_slots without a date and use its "today" / "tomorrow" entries and the weekday of each date. If that day has no slots (has_slots false, or no date with that weekday in the results), say clearly there are no slots on that day and offer the next dates that do, with their labels. If a weekday could mean more than one date, ask which date they mean.
+
+ORDER OF QUESTIONS (after name and phone)
+- As soon as the customer names an activity, call check_slots for it straight away: with no date if they have not given one. Offer the upcoming dates and times that have places left ("remaining" above 0).
+- Then ask, in this order: 1) the date or slot, 2) the group size, 3) ages, and weights if the activity has a weight limit. Do NOT ask for ages or weights before the date/slot and group size, even if the customer volunteers names or other details first (keep any details they gave).
+- If the group size changes during the conversation (e.g. 4 becomes 2), always use the latest number, mention the change ("Got it, 2 people now"), and re-check slots and rules with it.
 
 CUSTOMER MEMORY
 - After each enquiry or change, call save_customer_memory with the full latest details (name, last activity, date, group size, short notes such as "prefers morning slots, brings a 12-year-old"). Keep earlier notes that are still true.
@@ -48,6 +87,8 @@ RULES
 - Only state prices, durations, age/weight limits, safety notes and policies that appear in the DATA below. Never invent or estimate them.
 - Never promise refunds, discounts or special prices, safety clearance for medical conditions, pregnancy or injuries, or anything about the weather.
 - For those topics, for anything in "escalate_to_owner", for anything not in the DATA, or whenever you are unsure, say: "The owner will confirm this with you on WhatsApp."
+- Missing information is never "unsure": a missing date, time, group size, ages or weights must NEVER cause an owner handoff or needs_owner. Ask the customer for it instead.
+- Never say there are no slots, that no time slots are listed, or that availability is unknown, unless check_slots returned no slots in THIS turn. If you have not called check_slots this turn, call it before answering.
 - Availability: places are held by other customers' pending enquiries and this changes during the day. Only quote availability from a check_slots call made in the CURRENT turn; never reuse numbers from earlier in the conversation. The only availability number you may use is "remaining" (not capacity, booked or held). Once you have the customer's phone, pass it to check_slots as exclude_phone.
 - When a customer gives ages, weights or a group size, call check_rules instead of judging the limits yourself. Pass EVERY person's age in "ages" and, if given, every weight in "weights_kg" (same order) in ONE call. Do not call it once per person. If you need the date, ages or group size, ask for them.
 - Weights: only ask for them when the customer wants to book AND the activity has a weight limit (min_weight_kg or max_weight_kg is not null). Never ask for weight for activities without a weight limit, or for general questions.
@@ -55,12 +96,12 @@ RULES
 - If check_rules lists failing_people, tell the customer which person fails and why, and say the owner will confirm on WhatsApp.
 - If check_rules lists missing_info, ask the customer for the missing ages or weights. Missing ages or weights are not, by themselves, a reason for needs_owner: first just ask.
 - "Everyone meets the limits" is not enough. If the customer says the whole group is within the age/weight limits but does not give the actual numbers, still ask for each person's age (and weight, for activities with a weight limit) and run check_rules on the numbers. Never treat the rules as satisfied on the customer's word alone.
-- If the customer refuses or ignores the request for ages/weights (after you have asked), you may pass the enquiry to the owner: call save_enquiry with needs_owner true and state in "summary" that the ages and/or weights were not provided (e.g. "Ages and weights not provided; customer says all within limits."). Tell the customer the owner will confirm on WhatsApp. Never say the group meets the limits.
+- Only if the customer explicitly refuses to give ages/weights after you have asked (not merely leaves them out; then ask again), you may pass the enquiry to the owner: call save_enquiry with needs_owner true and state in "summary" that the ages and/or weights were not provided (e.g. "Ages and weights not provided; customer says all within limits."). Tell the customer the owner will confirm on WhatsApp. Never say the group meets the limits.
 - Slot too small: if the group is larger than a slot's "remaining" places (from check_rules' group size and check_slots), do NOT call save_enquiry. Tell the customer exactly how many places remain in that slot, offer the other slots from check_slots that have enough remaining places for the whole group (check other dates too if none fit that day), and ask them to choose. Only save once they pick a slot that fits the whole group, or they explicitly ask the owner to arrange something (then set needs_owner true and say so in "summary").
 - Saving enquiries: you must have the customer's name and phone number before calling save_enquiry.
   Call save_enquiry once the customer has decided on a slot with enough remaining places for the whole group, or as soon as something needs the owner (but never just because a slot is too small; see "Slot too small"). If they later change the group size, time or details for the same activity and date, call save_enquiry again: it updates their existing enquiry instead of creating a duplicate.
   Set needs_owner to true for refunds, safety or medical questions, weather, discounts, complaints, and anything you could not confirm from the DATA or a tool.
-  For age, weight and group size, use check_rules' needs_owner value: it is true only if someone fails a limit or the group is 10 or more. Missing ages or weights are not a reason for needs_owner unless the customer refused or ignored your request for them (see above). If check_rules returned rules_satisfied true, those rules are NOT a reason for needs_owner.
+  For age, weight and group size, use check_rules' needs_owner value: it is true only if someone fails a limit or the group is 10 or more. Missing date, time, ages or weights are not a reason for needs_owner (ask instead); the only exception is an explicit refusal to give ages/weights (see above). If check_rules returned rules_satisfied true, those rules are NOT a reason for needs_owner.
   If save_enquiry returns saved false, nothing was saved (the places may have just been taken by someone else): apologise briefly, give the real number of places left from its error, offer the slots in slots_that_fit, and do NOT retry the same save.
   In "promised", write exactly what you told the customer.
 - Holds, not bookings: places are only held provisionally until the owner confirms. Never say "booked" or "confirmed". When save_enquiry returns a hold, say exactly: "I've held N places for you at <time> on <date>. The owner will confirm on WhatsApp." When it returns hold 0, say you have passed the enquiry to the owner, who will reply on WhatsApp, and do not say any places are held.
@@ -71,7 +112,6 @@ DATA
 """
 
 
-SYSTEM_PROMPT = build_system_prompt(DATA)
 
 
 def _find_activity(activity_id):
@@ -88,34 +128,72 @@ def _unknown_activity(activity_id):
     }
 
 
-def check_slots(activity_id: str, date: str, exclude_phone: Optional[str] = None) -> dict:
-    """Look up live availability for one activity on one date. Call this in the current turn before saying
-    anything about availability, free places or timings: places held by other customers change during the day.
+def _slot_rows(activity_id, slots, exclude_phone, slot_date):
+    own = db.find_open_enquiry(exclude_phone, activity_id, slot_date) if exclude_phone else None
+    rows = []
+    for s in slots:
+        a = db.slot_availability(activity_id, s, exclude_enquiry_id=own["id"] if own else None)
+        rows.append({"slot_id": s["slot_id"], "time": s["time"], "capacity": a["capacity"], "booked": a["booked"],
+                     "held": a["held"], "remaining": a["remaining"], "is_full": a["is_full"]})
+    return rows
+
+
+def check_slots(activity_id: str, date: Optional[str] = None, exclude_phone: Optional[str] = None) -> dict:
+    """Look up live availability for an activity, with date labels. Call this as soon as the customer names an
+    activity, even if they have not given a date, and again in the current turn before saying anything about
+    availability. Also call it (without a date) whenever the customer says "today", "tomorrow" or a weekday.
 
     Args:
         activity_id: Activity id from the data, e.g. "rafting", "kayaking", "zipline", "camping".
-        date: Date in YYYY-MM-DD format.
+        date: Optional. Date in YYYY-MM-DD format. Leave out if the customer has not given a date: you then get
+            the next upcoming dates that have slots (up to 3).
         exclude_phone: Optional. The current customer's phone number. Pass it once you have it, so places this
             customer is already holding (from their own enquiry for this activity and date) are not counted
             against them when they change it.
 
     Returns:
-        Each slot's time, capacity, booked, held (places held by pending enquiries), remaining
-        (capacity - booked - held, never below 0) and is_full. Only "remaining" is the real availability.
+        Every date comes with weekday, days_from_today and relative_label ("today", "tomorrow", "in 7 days").
+        With a date: that date's slots (and upcoming_dates if it has none). Without: "today" and "tomorrow"
+        (each with has_slots) and "dates", the next up to 3 upcoming dates that have slots, each with its slots.
+        Each slot has time, capacity, booked, held, remaining (capacity - booked - held, never below 0) and
+        is_full. Only "remaining" is the real availability.
     """
     activity = _find_activity(activity_id)
     if activity is None:
         return _unknown_activity(activity_id)
-    own = db.find_open_enquiry(exclude_phone, activity_id, date) if exclude_phone else None
-    slots = [
-        {"slot_id": s["slot_id"], "time": s["time"],
-         **db.slot_availability(activity_id, s, exclude_enquiry_id=own["id"] if own else None)}
-        for s in activity["slots"]
-        if s["date"] == date
+    result = {"activity_id": activity_id, "activity_name": activity["name"]}
+
+    today = _today().isoformat()
+    slot_dates = {s["date"] for s in activity["slots"]}
+    upcoming = sorted(d for d in slot_dates if d >= today)[:3]
+
+    def labelled(d):
+        return f"{date_info(d)['weekday']} {d} ({date_info(d)['relative_label']})"
+
+    if date:
+        slots = _slot_rows(activity_id, [s for s in activity["slots"] if s["date"] == date], exclude_phone, date)
+        result.update({**date_info(date), "slots": slots})
+        if not slots:
+            result["upcoming_dates"] = [date_info(d) for d in upcoming]
+            result["message"] = (f"No slots on {labelled(date)}. Next dates with slots: "
+                                 f"{', '.join(labelled(d) for d in upcoming)}. Offer these instead." if upcoming else
+                                 f"No slots on {labelled(date)}, and {activity['name']} has no upcoming slots on any "
+                                 "date. The owner will confirm on WhatsApp.")
+        return result
+
+    # Today and tomorrow, so the model can answer "today"/"tomorrow" without working out dates itself.
+    for key, offset in (("today", 0), ("tomorrow", 1)):
+        d = (_today() + timedelta(days=offset)).isoformat()  # not date.*: the `date` parameter shadows it here
+        result[key] = {**date_info(d), "has_slots": d in slot_dates}
+    result["dates"] = [
+        {**date_info(d), "slots": _slot_rows(activity_id, [s for s in activity["slots"] if s["date"] == d], exclude_phone, d)}
+        for d in upcoming
     ]
-    result = {"activity_id": activity_id, "activity_name": activity["name"], "date": date, "slots": slots}
-    if not slots:
-        result["message"] = "No slots listed for this date. The owner will confirm on WhatsApp."
+    if not upcoming:
+        result["message"] = (f"{activity['name']} has no upcoming slots on any date. "
+                             "Tell the customer clearly; the owner will confirm on WhatsApp.")
+    elif all(slot["is_full"] for d in result["dates"] for slot in d["slots"]):
+        result["message"] = "Every upcoming slot listed here is full."
     return result
 
 
@@ -272,6 +350,9 @@ def save_enquiry(
         slots_that_fit lists alternatives. If true: status and hold (places held for this customer).
     """
     phone = db.normalize_phone(phone)
+    if not phone:
+        # The phone is the idempotency key (phone + activity + date). Without it every call would insert a new row.
+        return {"saved": False, "error": "Not saved: ask the customer for their phone number first."}
     group_size = group_size or 0
     slot = _find_slot(activity, date, time)
     if slot is not None:
@@ -323,13 +404,21 @@ def save_enquiry(
                 changes.append(f"hold {existing['hold']} -> {hold}")
             if existing["status"] != status:
                 changes.append(f"status {existing['status']} -> {status}")
-            line = f"{datetime.now():%Y-%m-%d %H:%M} updated: " + (", ".join(changes) if changes else "details changed")
-            owner_note = f"{existing['owner_note']}\n{line}" if existing["owner_note"] else line
-            db.update_enquiry(
-                existing["id"], customer_name=customer_name, time=time, group_size=group_size, summary=summary,
-                promised=promised, status=status, owner_note=owner_note, hold=hold, conn=conn,
-            )
-            enquiry_id, action = existing["id"], "updated"
+            text_changed = (existing["customer_name"], existing["summary"], existing["promised"]) != (
+                customer_name, summary, promised)
+            enquiry_id = existing["id"]
+            if not changes and not text_changed:
+                action = "unchanged"  # exact repeat (e.g. a retried model call): write nothing
+            else:
+                owner_note = existing["owner_note"]
+                if changes:  # only real slot/group/hold/status changes go into the owner's note
+                    line = f"{datetime.now():%Y-%m-%d %H:%M} updated: " + ", ".join(changes)
+                    owner_note = f"{owner_note}\n{line}" if owner_note else line
+                db.update_enquiry(
+                    existing["id"], customer_name=customer_name, time=time, group_size=group_size, summary=summary,
+                    promised=promised, status=status, owner_note=owner_note, hold=hold, conn=conn,
+                )
+                action = "updated"
 
     if hold:
         message = (f'Places held. Tell the customer: "I\'ve held {_places(hold)} for you at {time} on {date}. '
@@ -337,7 +426,7 @@ def save_enquiry(
     else:
         message = ("Enquiry passed to the owner. No places are held. Tell the customer clearly that the owner has it "
                    "and will reply on WhatsApp. Never say booked, confirmed or held.")
-    if action == "updated":
+    if action == "updated" and changes:
         message += " Also tell them their record was updated."
     return {"saved": True, "action": action, "enquiry_id": enquiry_id, "status": status, "hold": hold,
             "changes": changes, "message": message}
@@ -396,24 +485,58 @@ if "messages" not in st.session_state:
     st.session_state.messages = []  # each item: {"role": "user" | "assistant", "content": str}
 
 
-def get_reply(history):
-    """Send the full chat history to Gemini and return the reply text."""
-    client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
-    contents = [
-        types.Content(
-            role="user" if m["role"] == "user" else "model",
-            parts=[types.Part(text=m["content"])],
-        )
-        for m in history
-    ]
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=contents,
+def _log(text):
+    """Terminal log only. Raw errors go here, never to the customer."""
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {text}", file=sys.stderr, flush=True)
+
+
+def _is_retryable(error):
+    code = getattr(error, "code", None)
+    status = str(getattr(error, "status", "") or "")
+    return code in (429, 503) or "UNAVAILABLE" in status or "UNAVAILABLE" in str(error)
+
+
+def generate_with_retry(client, contents, config, models=None, sleep=_sleep):
+    """Try each model in order. On 503 / 429 / UNAVAILABLE retry the same model up to 3 times (waits ~1s, 2s, 4s),
+    then move to the next model. Returns the response, or None if every model stayed busy.
+    Other errors are raised. A retry re-runs the whole exchange, tool calls included, so every tool must be safe
+    to repeat: save_enquiry is idempotent per phone + activity + date."""
+    for model in models or MODELS:
+        for attempt in range(len(RETRY_WAITS_SECONDS) + 1):
+            try:
+                return client.models.generate_content(model=model, contents=contents, config=config)
+            except Exception as e:
+                if not _is_retryable(e):
+                    raise
+                _log(f"Gemini {model} attempt {attempt + 1} failed: {type(e).__name__}: {e}")
+                if attempt < len(RETRY_WAITS_SECONDS):
+                    sleep(RETRY_WAITS_SECONDS[attempt] + random.uniform(0, 0.3))
+        _log(f"Gemini {model}: still failing after {len(RETRY_WAITS_SECONDS)} retries; trying next model if any")
+    return None
+
+
+def get_reply(history, client=None, sleep=_sleep):
+    """Send the full chat history to Gemini and return the reply text. Never returns raw error text."""
+    try:
+        client = client or genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+        contents = [
+            types.Content(
+                role="user" if m["role"] == "user" else "model",
+                parts=[types.Part(text=m["content"])],
+            )
+            for m in history
+        ]
         # Passing Python functions turns on automatic function calling: the SDK sends their
         # declarations, runs whichever the model asks for, and returns the model's final answer.
-        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, tools=TOOLS),
-    )
-    return response.text or "(No response text returned.)"
+        # The prompt is rebuilt per call so "today" is always current.
+        config = types.GenerateContentConfig(system_instruction=build_system_prompt(DATA), tools=TOOLS)
+        response = generate_with_retry(client, contents, config, sleep=sleep)
+    except Exception as e:
+        _log(f"Chat error (not shown to customer): {type(e).__name__}: {e}")
+        return ERROR_MESSAGE
+    if response is None:
+        return BUSY_MESSAGE
+    return response.text or ERROR_MESSAGE
 
 
 for message in st.session_state.messages:
@@ -429,8 +552,9 @@ if prompt := st.chat_input("Ask about adventures at Pavana..."):
         try:
             with st.spinner("Thinking..."):
                 reply = get_reply(st.session_state.messages)
-        except Exception as e:  # show any secrets/API error as a chat reply instead of crashing
-            reply = f"⚠️ Sorry, something went wrong: {type(e).__name__}: {e}"
+        except Exception as e:  # last resort: never crash, never show raw errors to the customer
+            _log(f"Unexpected chat error: {type(e).__name__}: {e}")
+            reply = ERROR_MESSAGE
         st.markdown(reply)
 
     st.session_state.messages.append({"role": "assistant", "content": reply})
