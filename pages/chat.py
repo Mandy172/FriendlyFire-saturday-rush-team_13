@@ -6,7 +6,7 @@ import re
 import chat_logic as chat
 import db
 import ui
-
+import voice
 ui.inject_css()
 ui.enable_chat_autoscroll()
 
@@ -73,14 +73,14 @@ if not st.session_state.messages:
         for col, text in zip(st.columns(len(SUGGESTIONS)), SUGGESTIONS):
             if col.button(text, key=f"suggest-{SUGGESTIONS.index(text)}", width="stretch"):
                 suggested = text
-
+spoken = voice.listen(chat.MODELS[0])
 typed = st.chat_input(f"Ask {ui.display_name(OPERATOR['name'])} about activities, dates and prices...")
-if prompt := (typed or suggested):
+if prompt := (typed or suggested or spoken):
     suggestions.empty()
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(shown(prompt))
-
+        voice.say(reply)
     with st.chat_message("assistant"):
         try:
             with st.spinner("Thinking..."):
