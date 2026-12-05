@@ -14,3 +14,9 @@ buttonRadius = "14px"
 dataframeBorderColor = "#131313"
 dataframeHeaderBackgroundColor = "#ECECEB"
 dataframeHeaderTextColor = "#131313"
+
+[client]
+toolbarMode = "minimal"
+
+[ui]
+hideTopBar = true

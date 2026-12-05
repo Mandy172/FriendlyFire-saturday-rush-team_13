@@ -113,6 +113,16 @@ CSS = f"""
 /* "Press Enter to submit form" and the 0/20 character counter inside inputs (limits still apply) */
 .stApp [data-testid="InputInstructions"] {{ display: none !important; }}
 
+/* Streamlit toolbar, coloured top line, "running" widget, old main menu and footer.
+   Nothing that opens or closes the sidebar is hidden here. */
+.stApp [data-testid="stToolbar"], .stApp [data-testid="stDecoration"], .stApp [data-testid="stStatusWidget"],
+#MainMenu, footer {{ display: none !important; }}
+
+/* Log out bar at the top of logged-in pages */
+.stApp .st-key-account-bar {{ margin-bottom: .25rem; }}
+.stApp .st-key-account-bar [data-testid="stCaptionContainer"] {{ color: {INK}; font-weight: 600; }}
+.stApp .st-key-account-bar .stButton > button {{ padding: .25rem .9rem; min-height: 0; }}
+
 /* ---------- phones: no horizontal scrolling ---------- */
 /* clip, not hidden: hidden would turn the app into a second scroll box and break scrolling to new messages */
 .block-container {{ overflow-x: clip; }}
