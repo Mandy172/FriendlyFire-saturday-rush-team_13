@@ -1,6 +1,6 @@
 import html
 import json
-from datetime import date as _date
+from datetime import date as _date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -36,6 +36,36 @@ STATUS_CELL_STYLES = {
 }
 COLUMNS = ["id", "created_at", "status", "request_kind", "assigned_to", "follow_up_note", "hold", "customer_name", "phone", "activity", "date", "time",
            "group_size", "summary", "promised", "owner_note"]
+# Readable headers for the tables (display only; the data keeps its column names).
+HEADERS = {"id": "#", "created_at": "Received", "status": "Status", "request_kind": "Request", "assigned_to": "Assigned to",
+           "follow_up_note": "Follow-up note", "hold": "Places held", "customer_name": "Customer", "phone": "Phone",
+           "activity": "Activity", "date": "Date", "time": "Time", "group_size": "Group", "summary": "Asked",
+           "promised": "Bot said", "owner_note": "Owner notes", "capacity": "Capacity", "booked": "Booked",
+           "held": "Held", "remaining": "Places left", "is_full": "Full", "name": "Name", "last_activity": "Last activity",
+           "notes": "Notes"}
+
+
+def headers(columns, **overrides):
+    """column_config that only renames headers (plus any typed columns passed in)."""
+    return {c: overrides.get(c, HEADERS.get(c, c.replace("_", " ").capitalize())) for c in columns}
+
+
+def when(ts):
+    """'2026-12-05T17:34:45' -> '5 Dec, 17:34' (display only)."""
+    try:
+        t = datetime.fromisoformat(ts)
+        return f"{t.day} {t.strftime('%b')}, {t.strftime('%H:%M')}"
+    except (TypeError, ValueError):
+        return ts or ""
+
+
+def activity_name(activity_id):
+    """Activity id -> its name from the data ('general' for owner requests)."""
+    if not activity_id:
+        return "-"
+    if activity_id == "general":
+        return "General"
+    return next((a["name"] for a in load_data()["activities"] if a["id"] == activity_id), activity_id)
 
 
 REQUEST_LABELS = {"cancel": "Cancel requested", "refund": "Refund requested", "weather": "Weather question",
@@ -108,7 +138,7 @@ def slots_table(board):
         board.style.apply(lambda r: [FULL_STYLE if r["is_full"] else ""] * len(r), axis=1),
         hide_index=True,
         width="stretch",
-        column_config={"is_full": st.column_config.CheckboxColumn("full")},
+        column_config=headers(board.columns, is_full=st.column_config.CheckboxColumn(HEADERS["is_full"])),
     )
 
 
@@ -118,11 +148,9 @@ def returning_customers_section():
     if not customers:
         st.caption("No saved customers yet.")
         return
-    st.dataframe(
-        pd.DataFrame(customers)[["name", "phone", "last_activity", "notes"]],
-        hide_index=True,
-        width="stretch",
-    )
+    table = pd.DataFrame(customers)[["name", "phone", "last_activity", "notes"]]
+    table["last_activity"] = table["last_activity"].map(lambda a: activity_name(a) if a else "-")
+    st.dataframe(table, hide_index=True, width="stretch", column_config=headers(table.columns))
 
 
 def open_per_person_section():
@@ -141,6 +169,7 @@ selected = st.multiselect(
     "Filter by status",
     options=list(db.STATUSES),
     default=[s for s in db.STATUSES if s not in db.CLOSED_STATUSES],
+    format_func=lambda s: ui.STATUS_LABELS.get(s, s),
     placeholder="Leave empty to show every enquiry",
 )
 rows = db.list_enquiries(selected or None)
@@ -158,17 +187,26 @@ if not rows:
     st.stop()
 
 df = pd.DataFrame(rows, columns=COLUMNS)
+# Readable values for display: status and request labels, activity names, short timestamps.
+STATUS_BY_LABEL = {ui.STATUS_LABELS[s]: s for s in ui.STATUS_LABELS}
+view = df.assign(
+    status=df["status"].map(lambda s: ui.STATUS_LABELS.get(s, s)),
+    request_kind=df.apply(lambda r: request_label(r) if isinstance(r["request_kind"], str) else "", axis=1),
+    activity=df["activity"].map(activity_name),
+    created_at=df["created_at"].map(when),
+)
 
 
 def highlight_needs_owner(row):
-    style = NEEDS_OWNER_STYLE if row["status"] == "needs_owner" else ""
+    style = NEEDS_OWNER_STYLE if STATUS_BY_LABEL.get(row["status"]) == "needs_owner" else ""
     return [style] * len(row)
 
 
 st.subheader(f"Enquiries ({len(rows)}), newest first", anchor=False)
 st.dataframe(
-    df.style.apply(highlight_needs_owner, axis=1).map(lambda v: STATUS_CELL_STYLES.get(v, ""), subset=["status"]),
-    hide_index=True, width="stretch",
+    view.style.apply(highlight_needs_owner, axis=1)
+        .map(lambda v: STATUS_CELL_STYLES.get(STATUS_BY_LABEL.get(v), ""), subset=["status"]),
+    hide_index=True, width="stretch", column_config=headers(view.columns),
 )
 
 st.subheader("Actions", anchor=False)
@@ -183,9 +221,9 @@ for r in rows:
             card_pills.append(ui.pill(request_label(r), "request" if cancel_pending or r["status"] == "needs_owner" else "muted"))
         ui.pills(*card_pills, container=info)
         info.markdown(
-            f"#{r['id']} · {r['created_at']} · **{holding}**  \n"
+            f"#{r['id']} · {when(r['created_at'])} · **{holding}**  \n"
             f"**{r['customer_name'] or '(no name)'}** · {r['phone'] or '(no phone)'} · "
-            f"{r['activity'] or '-'} {r['date'] or ''} {r['time'] or ''} · group {r['group_size'] or '-'}  \n"
+            f"{activity_name(r['activity'])} {r['date'] or ''} {r['time'] or ''} · group {r['group_size'] or '-'}  \n"
             f"Asked: {r['summary'] or '-'}  \n"
             f"Bot said: {r['promised'] or '-'}"
             + (f"  \nNotes: {r['owner_note']}" if r["owner_note"] else "")
