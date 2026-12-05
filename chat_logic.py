@@ -15,6 +15,14 @@ from google import genai
 from google.genai import types
 
 import db
+import tone as tone_dial
+
+# ---------- feature settings: the one place to switch the new features ----------
+# TONE_MODE: the tone dial (plain by default, playful only when invited, humour gate in code).
+# SQUAD_STORY: the "Make my Squad Story" button under a priced plan or held booking.
+# With both False the app behaves exactly as before.
+TONE_MODE = True
+SQUAD_STORY = True
 
 # Primary model first, then fallbacks. Add fallback model names here later.
 MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
@@ -82,9 +90,10 @@ def _customer_section(customer):
     return "\n".join(f"- {line}" for line in lines)
 
 
-def build_system_prompt(data, customer=None):
+def build_system_prompt(data, customer=None, tone=None):
     """Rules plus the operator data. Slots are left out on purpose: the model must use check_slots.
-    customer: {"name", "phone", "record"} of the logged-in customer, or None."""
+    customer: {"name", "phone", "record"} of the logged-in customer, or None.
+    tone: read_tone() result, or None. None gives exactly the original prompt."""
     facts = {
         "operator": data["operator"],
         "activities": [{k: v for k, v in a.items() if k != "slots"} for a in data["activities"]],
@@ -145,12 +154,18 @@ OWNER REQUESTS
 - Never answer these topics yourself.
 
 - Be short, friendly and clear. Prices are in INR.
-
+{_tone_block(tone)}
 DATA
 {json.dumps(facts, indent=2, ensure_ascii=False)}
 """
 
 
+
+
+def _tone_block(tone):
+    """Extra prompt lines for the tone dial; empty (prompt unchanged) when there is no tone or TONE_MODE is off."""
+    section = tone_dial.prompt_section(tone) if (TONE_MODE and tone) else ""
+    return f"\n{section}\n" if section else ""
 
 
 def _find_activity(activity_id):
@@ -830,11 +845,21 @@ class TurnLog:
         self.saved_enquiry = False  # save_enquiry saved this turn (it enforces the rules itself)
         self.save_attempted = False  # save_enquiry was called this turn, saved or not
         self.save_refused_rules = False  # ... and refused because someone is outside a limit
+        self.owner_bound = False  # something went to the owner this turn (request_owner_action, needs_owner save)
+        self.held = None  # {"activity", "date", "time", "group_size", "hold"} when save_enquiry held places
 
-    def record(self, result, tool_name=None):
+    def record(self, result, tool_name=None, call_args=None):
         if tool_name == "save_enquiry" and isinstance(result, dict):
             self.save_attempted = True
             self.save_refused_rules = self.save_refused_rules or result.get("reason") == "rules"
+            if result.get("saved") and result.get("status") == "needs_owner":
+                self.owner_bound = True
+            if result.get("saved") and result.get("hold") and call_args:
+                self.held = {"activity": call_args.get("activity"), "date": call_args.get("date"),
+                             "time": call_args.get("time"), "group_size": call_args.get("group_size"),
+                             "hold": result["hold"]}
+        if tool_name == "request_owner_action" and isinstance(result, dict) and result.get("saved"):
+            self.owner_bound = True
         if tool_name == "check_rules":
             if isinstance(result, dict) and result.get("verdict"):
                 self.rules.append(result)
@@ -996,10 +1021,12 @@ def track_enquiry_tools(tools, turn):
             continue
 
         def make(tool=tool):
+            params = list(inspect.signature(tool).parameters)
+
             @functools.wraps(tool)
             def wrapper(*args, **kwargs):
                 result = tool(*args, **kwargs)
-                turn.record(result, tool.__name__)
+                turn.record(result, tool.__name__, {**dict(zip(params, args)), **kwargs})
                 return result
             return wrapper
         tracked.append(make())
@@ -1051,6 +1078,16 @@ def generate_with_retry(client, contents, config, models=None, sleep=_sleep, cou
 
 def get_reply(history, client=None, sleep=_sleep, customer=None):
     """Send the full chat history to Gemini and return the reply text. Never returns raw error text.
+    customer: {"name", "phone"} of the logged-in customer. Unchanged behaviour: no tone, no extras."""
+    return get_reply_details(history, client=client, sleep=sleep, customer=customer)["reply"]
+
+
+def get_reply_details(history, client=None, sleep=_sleep, customer=None, tone=None):
+    """get_reply plus the extras the chat page shows under a reply. Returns
+    {"reply": str, "punchline": str | None, "meme_situation": str | None, "plan": dict | None,
+     "humour_allowed": bool, "gate_reason": str}.
+    tone: read_tone() result (only used when TONE_MODE is on). The reply text itself is produced, guarded and
+    stored exactly as before; punchline and meme are added by the page under it, never sent to the model.
     customer: {"name", "phone"} of the logged-in customer (from session state). Their saved record is looked up
     here, in code, so the prompt already has their last request, and every tool uses this phone and name.
     Logs "model requests this turn: N" to the terminal for every customer message."""
@@ -1072,7 +1109,7 @@ def get_reply(history, client=None, sleep=_sleep, customer=None):
         # The prompt is rebuilt per call so "today" is always current.
         if customer:
             customer = {**customer, "record": db.get_customer(customer["phone"])}
-        config = types.GenerateContentConfig(system_instruction=build_system_prompt(DATA, customer),
+        config = types.GenerateContentConfig(system_instruction=build_system_prompt(DATA, customer, tone),
                                              tools=track_enquiry_tools(bind_tools_to_customer(TOOLS, customer), turn))
         response = generate_with_retry(client, contents, config, sleep=sleep, counter=counter)
     except Exception as e:
@@ -1083,6 +1120,7 @@ def get_reply(history, client=None, sleep=_sleep, customer=None):
         if response is not None:
             _log(f"  tools called this turn: {', '.join(_tools_used(response)) or 'none'}")
     reply = None
+    guard_reason = None
     if response is not None and not failed:
         try:
             reply = response.text
@@ -1094,8 +1132,85 @@ def get_reply(history, client=None, sleep=_sleep, customer=None):
         if why:
             _log(f"Reply rewritten by the rules guard ({why}). Model said: {reply!r}")
             reply = guarded
+            guard_reason = why
     # The rows were saved during the tool calls, before this reply existed: store it on them now.
     _store_bot_reply(turn, reply)
-    if reply:
-        return reply
-    return BUSY_MESSAGE if response is None and not failed else ERROR_MESSAGE
+    final = reply or (BUSY_MESSAGE if response is None and not failed else ERROR_MESSAGE)
+    return _extras(final, turn, history, tone, is_error=not reply, guard_reason=guard_reason)
+
+
+# ---------- extras under a reply: tone decorations and the Squad Story plan (code only, no model) ----------
+
+PRICE_RE = re.compile(r"(?:₹|\brs\.?|\binr)\s*\d|\d\s*(?:₹|rs\b|inr\b|rupees\b)|\bper person\b", re.I)
+ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+BUDGET_RES = [
+    re.compile(r"\bbudget\b[^\d\n]{0,25}?(\d[\d,]{2,})", re.I),
+    re.compile(r"(\d[\d,]{2,})\s*(?:rs|inr|rupees)?\s*(?:is (?:our|my) )?budget\b", re.I),
+    re.compile(r"\b(?:under|below|within|max(?:imum)?|upto|up to)\s*(?:₹|rs\.?|inr)?\s*(\d[\d,]{2,})", re.I),
+]
+
+
+def budget_from_messages(customer_messages):
+    """The latest budget the customer stated in this chat, in INR, or None. Parsed in code."""
+    budget = None
+    for text in customer_messages:
+        for pattern in BUDGET_RES:
+            for m in pattern.finditer(text or ""):
+                value = int(m.group(1).replace(",", ""))
+                if 100 <= value <= 10_000_000:
+                    budget = value
+    return budget
+
+
+def _price_shown(reply, price):
+    edge = r"(?<!\d)(?<!\d,)", r"(?!\d|,\d)"  # "Rs 900," is 900; "1,900" and "9000" are not
+    return re.search(rf"{edge[0]}(?:{price:,}|{price}){edge[1]}", reply) is not None
+
+
+def plan_from_reply(reply, turn, customer_messages):
+    """The plan behind a priced reply or a held booking, or None. Activity ids, people, date and budget only:
+    every price and total is recomputed from resort.json by squad_story.build_plan, never taken from the model."""
+    budget = budget_from_messages(customer_messages)
+    ages, weights, size = chat_facts(customer_messages)
+    if turn.held and _find_activity(turn.held["activity"]):
+        held = turn.held
+        return {"activity_ids": [held["activity"]], "people": held["group_size"] or held["hold"],
+                "date": held["date"] or None, "time": held["time"] or None, "held": held["hold"], "budget": budget}
+    if not PRICE_RE.search(reply or ""):
+        return None
+    ids = [a["id"] for a in _activities_in(reply) if _price_shown(reply, a["price_per_person_inr"])]
+    if not ids or len(ids) > 2:
+        return None  # no price, or a price list of the whole menu rather than a plan
+    activity = _find_activity(ids[0])
+    slot_dates = {s["date"] for s in activity["slots"]}
+    plan_date = next((d for d in ISO_DATE_RE.findall(reply) if d in slot_dates), None)
+    return {"activity_ids": ids, "people": size or max(len(ages), 1), "date": plan_date, "time": None,
+            "held": 0, "budget": budget}
+
+
+def _extras(reply, turn, history, tone, is_error, guard_reason):
+    out = {"reply": reply, "punchline": None, "meme_situation": None, "plan": None,
+           "humour_allowed": False, "gate_reason": "tone mode off"}
+    if not (TONE_MODE or SQUAD_STORY):
+        return out
+    customer_messages = [m["content"] for m in history if m["role"] == "user"]
+    latest = customer_messages[-1] if customer_messages else ""
+    rules_no = (turn.save_refused_rules or guard_reason == "not allowed"
+                or any(r.get("verdict") in ("no", "owner") for r in turn.rules)
+                or (not is_error and any(r.get("verdict") in ("no", "owner")
+                                         for r in _code_checks(customer_messages, turn))))
+    allowed, why = tone_dial.humour_gate(latest, reply, rules_no=rules_no, owner_bound=turn.owner_bound,
+                                         is_error=is_error)
+    out["gate_reason"] = why
+    if TONE_MODE and tone:
+        out["humour_allowed"] = allowed and tone.get("mode") == "fun"
+        _, _, size = chat_facts(customer_messages)
+        situation = tone_dial.detect_situation(customer_messages, size)
+        extra = tone_dial.decorations(tone, allowed, situation, tone_dial.writes_hinglish(customer_messages),
+                                      seed=len(customer_messages))
+        out["punchline"] = extra["punchline"]
+        out["meme_situation"] = situation if extra["meme"] else None
+    # A plan card is never offered on a refusal, an owner hand-off, a guard rewrite or an error.
+    if SQUAD_STORY and not is_error and not rules_no and not turn.owner_bound and not guard_reason:
+        out["plan"] = plan_from_reply(reply, turn, customer_messages)
+    return out

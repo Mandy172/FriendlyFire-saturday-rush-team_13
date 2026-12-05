@@ -55,9 +55,13 @@ CREATE TABLE IF NOT EXISTS customers (
     last_date       TEXT,
     last_group_size INTEGER,
     notes           TEXT,
-    updated_at      TEXT NOT NULL
+    updated_at      TEXT NOT NULL,
+    tone_pref       TEXT
 )
 """
+
+# Tone the customer explicitly chose ("plain" = Straight answers, "fun" = Make it fun). NULL = never chosen.
+TONE_PREFS = ("plain", "fun")
 
 
 def _now():
@@ -162,11 +166,19 @@ def _migrate_enquiries(conn):
             raise RuntimeError(f"Integrity check failed after migration: {result}")
 
 
+def _migrate_customers(conn):
+    """Add the nullable tone_pref column to an existing customers table. Rows are kept as they are (NULL)."""
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(customers)")}
+    if "tone_pref" not in columns:
+        conn.execute("ALTER TABLE customers ADD COLUMN tone_pref TEXT")
+
+
 def init_db():
     with transaction() as conn:
         conn.execute(SCHEMA)
         conn.execute(CUSTOMERS_SCHEMA)
         _migrate_enquiries(conn)
+        _migrate_customers(conn)
 
 
 # ---------- enquiries ----------
@@ -431,3 +443,26 @@ def upsert_customer(phone, name, last_activity, last_date, last_group_size, note
 def list_customers():
     with closing(connect()) as conn:
         return [dict(r) for r in conn.execute("SELECT * FROM customers ORDER BY updated_at DESC")]
+
+
+def set_tone_pref(phone, pref):
+    """Save an EXPLICIT tone choice: the customer picked Straight answers / Make it fun, or asked for plain answers
+    in chat. Never call this with an inferred tone. Only this column changes; a missing row is created."""
+    if pref not in TONE_PREFS:
+        raise ValueError(f"Invalid tone preference: {pref}")
+    key = normalize_phone(phone)
+    if not key:
+        raise ValueError("A phone number is required.")
+    with closing(connect()) as conn:
+        conn.execute(
+            """INSERT INTO customers (phone, tone_pref, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(phone) DO UPDATE SET tone_pref = excluded.tone_pref""",
+            (key, pref, _now()),
+        )
+
+
+def get_tone_pref(phone):
+    """The saved tone choice ("plain" / "fun"), or None."""
+    record = get_customer(phone)
+    pref = (record or {}).get("tone_pref")
+    return pref if pref in TONE_PREFS else None
