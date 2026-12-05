@@ -16,11 +16,13 @@ role = st.session_state.get("role")
 pages = {"customer": [chat_page], "owner": [owner_page]}.get(role, [login_page])
 
 if role in ("customer", "owner"):
-    with st.sidebar:
+    # Top of the page body, right-aligned (the top bar and sidebar toggle can be hidden on phones).
+    with st.container(key="account-bar", horizontal=True, horizontal_alignment="right", vertical_alignment="center"):
         who = (st.session_state.get("name") or "").split(" ")[0] if role == "customer" else "Owner"  # first name only
-        st.caption(f"{OPERATOR['name']} · logged in as {who}")
+        st.caption(f"Logged in as {who}", width="content")
         if st.button("Log out", key="logout"):
             st.session_state.clear()
             st.rerun()
 
-st.navigation(pages).run()
+# One page per role, so no page links: position="hidden" also keeps the sidebar empty.
+st.navigation(pages, position="hidden").run()
