@@ -1,0 +1,45 @@
+{
+  "_note": "Squad anthem suggestions by vibe bucket. Title and artist only: no lyrics, no audio, no players. The app links to public search pages on Spotify and YouTube Music.",
+  "buckets": {
+    "water": [
+      {"title": "Ilahi", "artist": "Arijit Singh"},
+      {"title": "Safarnama", "artist": "Lucky Ali"},
+      {"title": "Matargashti", "artist": "Mohit Chauhan"},
+      {"title": "Lahore", "artist": "Guru Randhawa"},
+      {"title": "Surfin' U.S.A.", "artist": "The Beach Boys"},
+      {"title": "Island in the Sun", "artist": "Weezer"}
+    ],
+    "thrill": [
+      {"title": "Zinda", "artist": "Siddharth Mahadevan"},
+      {"title": "Malhari", "artist": "Vishal Dadlani"},
+      {"title": "Chak De India", "artist": "Sukhwinder Singh"},
+      {"title": "High Rated Gabru", "artist": "Guru Randhawa"},
+      {"title": "Eye of the Tiger", "artist": "Survivor"},
+      {"title": "Don't Stop Me Now", "artist": "Queen"}
+    ],
+    "calm": [
+      {"title": "Phir Se Ud Chala", "artist": "Mohit Chauhan"},
+      {"title": "Kho Gaye Hum Kahan", "artist": "Jasleen Royal, Prateek Kuhad"},
+      {"title": "Iktara", "artist": "Kavita Seth"},
+      {"title": "Qismat", "artist": "Ammy Virk"},
+      {"title": "Here Comes the Sun", "artist": "The Beatles"},
+      {"title": "Banana Pancakes", "artist": "Jack Johnson"}
+    ],
+    "mixed": [
+      {"title": "Badtameez Dil", "artist": "Benny Dayal"},
+      {"title": "London Thumakda", "artist": "Labh Janjua, Sonu Kakkar, Neha Kakkar"},
+      {"title": "Kar Gayi Chull", "artist": "Badshah, Fazilpuria, Sukriti Kakar, Neha Kakkar"},
+      {"title": "Proper Patola", "artist": "Diljit Dosanjh, Badshah"},
+      {"title": "Uptown Funk", "artist": "Mark Ronson, Bruno Mars"},
+      {"title": "Happy", "artist": "Pharrell Williams"}
+    ],
+    "broke_budget": [
+      {"title": "Paisa Yeh Paisa", "artist": "Kishore Kumar"},
+      {"title": "Ude Dil Befikre", "artist": "Benny Dayal"},
+      {"title": "Laung Laachi", "artist": "Mannat Noor"},
+      {"title": "Price Tag", "artist": "Jessie J, B.o.B"},
+      {"title": "Cheap Thrills", "artist": "Sia"},
+      {"title": "Money, Money, Money", "artist": "ABBA"}
+    ]
+  }
+}

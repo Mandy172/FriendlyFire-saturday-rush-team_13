@@ -1,5 +1,6 @@
 """Customer chat. The customer is already logged in: name and phone come from session state, never from the bot."""
 import streamlit as st
+import streamlit.components.v1 as components
 
 import re
 
@@ -100,20 +101,32 @@ def meme_png(situation):
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
-def story_pngs(activity_ids, people, date, time, held, budget, squad, mode, punchline, photos, fonts_missing):
-    """Five slides, cached by the plan's values (and which photo / font files exist)."""
+def story_assets(activity_ids, people, date, time, held, budget, squad, mode, punchline, shuffle, broke, fonts):
+    """Meters, anthem, Squad Card PNG and the story HTML, cached by the plan's values, the squad name and the
+    shuffle count (fonts: which font files exist, so adding one refreshes the card)."""
     plan = story.build_plan(list(activity_ids), people, date, time, held, budget)
-    return tuple(story.render_story(plan, squad, mode, punchline))
+    meters = story.hype_meters(plan, squad)
+    anthem = story.pick_anthem(plan, squad, shuffle=shuffle, broke=broke)
+    card = story.render_card(plan, squad, meters, anthem)
+    return plan, meters, anthem, card
 
 
-@st.cache_data(show_spinner=False, max_entries=8)
-def story_zip(pngs):
-    return story.zip_slides(pngs)
+STORY_HEIGHT = 790  # a 420 px wide 9:16 frame plus its margins
 
 
-def move_slide(step):
+def show_story(doc):
+    """The self-contained story HTML in a same-origin iframe. st.iframe is the current Streamlit API for an HTML
+    string; st.components.v1.html (deprecated in Streamlit 1.68, shows a warning) is the fallback for older ones."""
+    if hasattr(st, "iframe"):
+        st.iframe(doc, height=STORY_HEIGHT)
+    else:
+        components.html(doc, height=STORY_HEIGHT)
+
+
+def shuffle_anthem():
     viewer = st.session_state.story
-    viewer["slide"] = min(max(viewer["slide"] + step, 0), story.SLIDE_COUNT - 1)
+    viewer["shuffle"] = viewer.get("shuffle", 0) + 1
+    viewer["page"] = 4  # reopen the story on the anthem page
 
 
 def story_viewer(message, index):
@@ -122,38 +135,24 @@ def story_viewer(message, index):
     if plan is None:
         return
     mode = "fun" if message.get("punchline") else "plain"
-    missing = story.missing_fonts()
-    if missing and not st.session_state.get("fonts_logged"):
-        st.session_state.fonts_logged = True
-        chat._log("Squad Story: using Pillow's built-in font. Add " + ", ".join(f"assets/fonts/{f}" for f in missing))
+    punchline = message.get("punchline") if mode == "fun" else None
+    viewer = st.session_state.story
     with st.container(key=f"card-story-{index}"):
         st.markdown("**Squad Story**")
         raw_name = st.text_input("Squad name (optional)", max_chars=story.SQUAD_MAX, key="squad_name",
                                  placeholder=story.DEFAULT_SQUAD)
         squad = story.sanitize_squad_name(raw_name, banned_words=customer["name"].split())
-        pngs = story_pngs(tuple(plan["activity_ids"]), plan["people"], plan["date"], plan["time"], plan["held"],
-                          plan["budget"], squad, mode, message.get("punchline") if mode == "fun" else None,
-                          story.photo_signature(plan["activity_ids"]), tuple(missing))
-        current = st.session_state.story["slide"]
-        st.image(pngs[current], width=340)
-        dots = "".join(f'<span class="pv-dot{" on" if i == current else ""}"></span>' for i in range(len(pngs)))
-        st.html(f'<div class="pv-dots">{dots}</div>')
+        plan, meters, anthem, card = story_assets(
+            tuple(plan["activity_ids"]), plan["people"], plan["date"], plan["time"], plan["held"], plan["budget"],
+            squad, mode, punchline, viewer.get("shuffle", 0), message.get("meme") == "broke",
+            tuple(story.missing_fonts()))
+        show_story(story.story_html(plan, squad, mode, punchline, meters, anthem, card,
+                                    start_page=viewer.get("page", 0)))
         with st.container(horizontal=True):
-            st.button("Back", key=f"story-back-{index}", disabled=current == 0, on_click=move_slide, args=(-1,))
-            st.button("Next", key=f"story-next-{index}", disabled=current == len(pngs) - 1, on_click=move_slide,
-                      args=(1,))
-        with st.container(horizontal=True):
-            st.download_button("Download this slide (PNG)", pngs[current], file_name=f"squad-story-{current + 1}.png",
-                               mime="image/png", key=f"story-png-{index}", on_click="ignore")
-            st.download_button("Download all slides (zip)", story_zip(pngs), file_name="squad-story.zip",
-                               mime="application/zip", key=f"story-zip-{index}", on_click="ignore")
-        text = story.share_text(plan, squad)
-        st.link_button("Share on WhatsApp", story.whatsapp_link(text))
-        st.caption("Or copy the plan:")
-        st.code(text, language=None, wrap_lines=True)
-        if st.button("Close", key=f"story-close-{index}"):
-            st.session_state.pop("story", None)
-            st.rerun()
+            st.button("Shuffle anthem", key=f"story-shuffle-{index}", on_click=shuffle_anthem)
+            if st.button("Close", key=f"story-close-{index}"):
+                st.session_state.pop("story", None)
+                st.rerun()
 
 
 def render_extras(message, index):
@@ -168,7 +167,7 @@ def render_extras(message, index):
         viewer = st.session_state.get("story")
         if not (viewer and viewer["index"] == index):
             if st.button("Make my Squad Story", key=f"story-open-{index}"):
-                st.session_state.story = viewer = {"index": index, "slide": 0}
+                st.session_state.story = viewer = {"index": index, "page": 0, "shuffle": 0}
         if viewer and viewer["index"] == index:
             story_viewer(message, index)
 
