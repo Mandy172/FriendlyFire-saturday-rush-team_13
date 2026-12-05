@@ -1,0 +1,95 @@
+{
+  "_note": "CONCEPT DATA. Made-up operator. Replace values with what the Pavana owner told us, and change each 'source' from 'assumption' to 'pavana_owner'.",
+  "operator": {
+    "name": "Pavana Lake Adventures (concept)",
+    "location": "Pavana Lake area, Maharashtra",
+    "hours": "07:00-19:00, 7 days",
+    "owner_name": "Owner (concept)",
+    "handoff": "Owner replies on WhatsApp for anything the assistant cannot confirm"
+  },
+  "activities": [
+    {
+      "id": "rafting",
+      "name": "River Rafting",
+      "price_per_person_inr": 900,
+      "duration_minutes": 90,
+      "min_age": 14,
+      "max_age": null,
+      "min_weight_kg": 35,
+      "max_weight_kg": 110,
+      "safety_note": "Life jacket and helmet provided. Guide briefing is mandatory.",
+      "source": "assumption",
+      "slots": [
+        {"slot_id": "raft-sat-0800", "date": "2026-12-12", "time": "08:00", "capacity": 12, "booked": 12},
+        {"slot_id": "raft-sat-1100", "date": "2026-12-12", "time": "11:00", "capacity": 12, "booked": 8},
+        {"slot_id": "raft-sat-1500", "date": "2026-12-12", "time": "15:00", "capacity": 12, "booked": 3},
+        {"slot_id": "raft-sun-1000", "date": "2026-12-13", "time": "10:00", "capacity": 12, "booked": 0}
+      ]
+    },
+    {
+      "id": "kayaking",
+      "name": "Lake Kayaking",
+      "price_per_person_inr": 500,
+      "duration_minutes": 60,
+      "min_age": 10,
+      "max_age": null,
+      "min_weight_kg": 30,
+      "max_weight_kg": 120,
+      "safety_note": "Customer must be able to float with a life jacket. Single and double kayaks.",
+      "source": "assumption",
+      "slots": [
+        {"slot_id": "kayak-sat-0900", "date": "2026-12-12", "time": "09:00", "capacity": 8, "booked": 5},
+        {"slot_id": "kayak-sat-1600", "date": "2026-12-12", "time": "16:00", "capacity": 8, "booked": 2},
+        {"slot_id": "kayak-sun-0900", "date": "2026-12-13", "time": "09:00", "capacity": 8, "booked": 0}
+      ]
+    },
+    {
+      "id": "zipline",
+      "name": "Zipline",
+      "price_per_person_inr": 400,
+      "duration_minutes": 30,
+      "min_age": 8,
+      "max_age": null,
+      "min_weight_kg": 25,
+      "max_weight_kg": 100,
+      "safety_note": "Harness fitted by staff. Closed-toe shoes required.",
+      "source": "assumption",
+      "slots": [
+        {"slot_id": "zip-sat-1000", "date": "2026-12-12", "time": "10:00", "capacity": 6, "booked": 6},
+        {"slot_id": "zip-sat-1400", "date": "2026-12-12", "time": "14:00", "capacity": 6, "booked": 4},
+        {"slot_id": "zip-sun-1100", "date": "2026-12-13", "time": "11:00", "capacity": 6, "booked": 1}
+      ]
+    },
+    {
+      "id": "camping",
+      "name": "Lakeside Camping (per night, tent for 4)",
+      "price_per_person_inr": 1200,
+      "duration_minutes": null,
+      "min_age": 0,
+      "max_age": null,
+      "min_weight_kg": null,
+      "max_weight_kg": null,
+      "safety_note": "Children must stay with an adult. Campfire only in the marked area.",
+      "source": "assumption",
+      "slots": [
+        {"slot_id": "camp-sat-night", "date": "2026-12-12", "time": "check-in 16:00", "capacity": 20, "booked": 14},
+        {"slot_id": "camp-sun-night", "date": "2026-12-13", "time": "check-in 16:00", "capacity": 20, "booked": 2}
+      ]
+    }
+  ],
+  "policies": {
+    "refund": "Any refund request is decided by the owner. The assistant never promises or denies a refund.",
+    "weather_cancellation": "If the operator cancels for weather or water level, customers are offered a reschedule first. Refund decisions go to the owner.",
+    "reschedule": "Free reschedule if asked at least 24 hours before the slot, subject to availability.",
+    "group_booking": "Groups of 10 or more need owner confirmation. Slot capacity applies to the whole group.",
+    "payment": "Pay at the venue. Concept only, no real payments."
+  },
+  "escalate_to_owner": [
+    "any refund request",
+    "any exception to age or weight limits",
+    "medical conditions, pregnancy, injuries",
+    "complaints",
+    "discounts or special prices",
+    "anything not in this file"
+  ]
+}
