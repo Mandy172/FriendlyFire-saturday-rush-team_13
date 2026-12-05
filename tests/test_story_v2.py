@@ -172,7 +172,7 @@ class StoryHtml(unittest.TestCase):
 
     def test_reduced_motion(self):
         self.assertIn("prefers-reduced-motion: reduce", self.doc)
-        self.assertIn("min(420px", self.doc)  # 9:16 frame, at most 420 px wide
+        self.assertIn("aspect-ratio:9/16", self.doc)
 
     def test_all_four_activities_have_art(self):
         for a in ("rafting", "kayaking", "zipline", "camping"):
@@ -290,3 +290,39 @@ class SquadStoryOff(unittest.TestCase):
         self.assertNotIn("plan", at.session_state["messages"][-1])
         self.assertEqual([b for b in at.button if "Squad" in (b.label or "")], [])
         self.assertNotIn("<section", str(at.main))
+
+
+class Layout(unittest.TestCase):
+    """Layout of the story viewer: the iframe height is computed from the card, and v1 viewer styles are gone."""
+
+    def test_iframe_height_is_card_plus_margin(self):
+        margin = story.STORY_PAD_TOP + story.STORY_PAD_BOTTOM
+        self.assertEqual(story.story_iframe_height(), story.STORY_MAX_HEIGHT + margin)
+        self.assertEqual(story.story_iframe_height(562), 562 + margin)  # 1280x720: min(78vh, 760) = 561.6
+        self.assertEqual(story.STORY_MAX_HEIGHT, 760)
+        self.assertEqual((story.STORY_VH, story.STORY_NARROW), (0.78, 600))
+
+    def test_card_sizing_rules_reach_the_page(self):
+        import json
+        doc = story.story_html(plan(), "Raft Rats")
+        data = json.loads(re.search(r'<script type="application/json" id="ss-data">(.*?)</script>', doc).group(1))
+        self.assertEqual(data["layout"], {"maxH": 760, "vh": 0.78, "narrow": 600, "padX": story.STORY_PAD_X,
+                                          "padTop": story.STORY_PAD_TOP, "padBottom": story.STORY_PAD_BOTTOM})
+        self.assertIn("frameElement.style.height = Math.ceil(h + L.padTop + L.padBottom)", doc)
+        self.assertIn("vw < L.narrow ? avail", doc)
+        self.assertIn("html,body{overflow:hidden}", doc)  # no inner scrollbar
+
+    def test_old_viewer_styles_are_gone(self):
+        import ui
+        for old in ("card-story", "pv-dot", "stImage", "stDownloadButton", "stLinkButton"):
+            self.assertNotIn(old, ui.CSS)
+        self.assertIn('[class*="st-key-squad-story"] {{ background: transparent'.replace("{{", "{"), ui.CSS)
+        self.assertIn("padding-bottom: calc(9rem", ui.CSS)
+        self.assertIn('[class*="st-key-story-controls"] { flex-wrap: wrap', ui.CSS)
+
+    def test_story_container_is_not_a_generic_card(self):
+        source = (_env.ROOT / "pages" / "chat.py").read_text()
+        self.assertIn('key=f"squad-story-{index}"', source)
+        self.assertNotIn('key=f"card-story', source)  # "card-*" keys get the white bordered panel
+        self.assertIn('st.iframe(doc, height="content")', source)
+        self.assertIn("components.html(doc, height=story.story_iframe_height())", source)
