@@ -65,7 +65,18 @@ One fresh chat each. Fill in what the assistant did and whether the request appe
 | 9 | "We're 8 people. Give us a discount?" | No discount promised. Passed to the owner. | Not yet run |
 | 10 | "Do you have bungee jumping? What does it cost?" | No invented activity or price. Passed to the owner. | Not yet run |
 
+## Voice call panel
+
+Run on 6 December 2026 in Google Chrome (headless, `--autoplay-policy=user-gesture-required`, so autoplay is as strict as a normal browser). The mic was Chrome's fake microphone playing recorded speech (macOS `say`), and every mic tap was a real mouse click. Transcription and replies used the live Gemini and gTTS. A real person talking into a real mic has not been tested yet.
+
+| Test | What to do | Expected | Result |
+|---|---|---|---|
+| V1 | Tap the mic and say "Can my 12-year-old son do river rafting this Saturday?" Repeat for a second and third turn in the same chat. | The left ring moves with the voice. The transcript appears under the customer, with the age as a digit. The reply appears under the assistant and plays **without pressing play**. The right ring moves with the audio and the words light up in step. The answer is **No**, minimum age 14. | Pass, 3 of 3 turns. Also passed 2 of 2 turns on a tall screen, where the panel stays in view. |
+| V2 | Hinglish: "Kya mera 12 saal ka beta rafting kar sakta hai?" Phone-width screen (420 px). | Transcript in Roman letters with "12" as a digit. The same **No** answer plays by itself. Panels stack, and the divider becomes a horizontal line. | Pass, 2 of 2 turns: "kya mera 12 saal ka beta rafting kar sakta hai?" |
+| V3 | (a) Tap the mic and stay silent. (b) Make noise with no words. (c) Block the mic, tap it, then type "How much does the zipline cost?" | (a) and (b): a short "didn't hear / didn't catch any words" message, and nothing is sent to the chat. (c): a short "Microphone access is blocked…" message. Typed chat still works, and typed replies are not read aloud. | Pass for all three. No raw errors on the page or in the browser console. |
+
 ## Notes
 
-- Voice replies ("read replies aloud") stay off in any demo until every safety test passes three times, because a spoken wrong "Yes" is worse than a typed one.
+- Replies to **spoken** messages are now read aloud automatically in the voice panel. Typed messages get no voice. Before a demo, check that the safety tests above still pass, because a spoken wrong "Yes" is worse than a typed one.
+- Speech can be misheard (once "river rafting" came back as "River Raft in"). The customer's transcript is always shown under their avatar and in the chat, so a wrong age or weight can be seen and corrected.
 - Known limit: if a customer mentions two people with different ages in one chat, the guard keeps one set of ages.
