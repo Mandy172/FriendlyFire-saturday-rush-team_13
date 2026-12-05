@@ -1,0 +1,16 @@
+[theme]
+base = "light"
+primaryColor = "#EA4839"
+backgroundColor = "#FEF4DB"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#131313"
+# Accent colours for :red[...] text and badges, borders, tables, corners.
+redColor = "#EA4839"
+yellowColor = "#F4B300"
+borderColor = "#131313"
+showWidgetBorder = true
+baseRadius = "14px"
+buttonRadius = "14px"
+dataframeBorderColor = "#131313"
+dataframeHeaderBackgroundColor = "#ECECEB"
+dataframeHeaderTextColor = "#131313"

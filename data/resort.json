@@ -1,8 +1,8 @@
 {
-  "_note": "CONCEPT DATA. Made-up operator. Replace values with what the Pavana owner told us, and change each 'source' from 'assumption' to 'pavana_owner'.",
+  "_note": "CONCEPT DATA. Made-up operator. Replace values with what the Pawna owner told us, and change each 'source' from 'assumption' to 'pavana_owner'.",
   "operator": {
-    "name": "Pavana Lake Adventures (concept)",
-    "location": "Pavana Lake area, Maharashtra",
+    "name": "Pawna Lake Adventures (concept)",
+    "location": "Pawna Lake area, Maharashtra",
     "hours": "07:00-19:00, 7 days",
     "owner_name": "Owner (concept)",
     "handoff": "Owner replies on WhatsApp for anything the assistant cannot confirm"
