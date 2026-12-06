@@ -1041,6 +1041,52 @@ def track_enquiry_tools(tools, turn):
     return tracked
 
 
+# Numbers the customer gave as an age, not a head count: "all around 20", "about 19", "aged 21", "20ish", "20 saal".
+AGE_LIKE_RE = re.compile(r"\b(?:around|about|approx\.?|approximately|roughly|aged?|ages|all|each|everyone|mostly)\s+"
+                         r"(?:of\s+)?(\d{1,2})\b(?!\s*(?:people|persons|pax|of us|friends|adults|kids|members))"
+                         r"|\b(\d{1,2})\s*(?:ish|-ish|years?|yrs?|yo|y/o|saal)\b", re.I)
+GROUP_TOOLS = ("check_rules", "save_enquiry")
+
+
+def age_like_numbers(customer_messages):
+    """Every number the customer wrote as an age (parsed in code)."""
+    found = set()
+    for text in customer_messages:
+        found |= {int(a or b) for a, b in AGE_LIKE_RE.findall(text or "")}
+        found |= set(facts_from_message(text)[0])
+    return found
+
+
+def bind_stated_group_size(tools, customer_messages):
+    """Copies of check_rules / save_enquiry that never take an age as the group size. If the model passes a group
+    size that the customer only ever wrote as an age ("we're 5 friends, all around 20" -> group_size 20), the size
+    the customer stated is used instead (5), or none if they stated none (then the rules ask for it). A real group
+    size is never changed, so groups of 10 or more still go to the owner. Same declarations (functools.wraps)."""
+    customer_messages = [m for m in customer_messages if m]
+    stated = chat_facts(customer_messages)[2]
+    ages = age_like_numbers(customer_messages)
+    out = []
+    for tool in tools:
+        if tool.__name__ not in GROUP_TOOLS:
+            out.append(tool)
+            continue
+
+        def make(tool=tool):
+            params = list(inspect.signature(tool).parameters)
+
+            @functools.wraps(tool)
+            def wrapper(*args, **kwargs):
+                kwargs.update(zip(params, args))
+                given = kwargs.get("group_size")
+                if isinstance(given, (int, float)) and int(given) in ages and int(given) != stated:
+                    _log(f"{tool.__name__}: group_size {given} is an age the customer gave; using {stated}")
+                    kwargs["group_size"] = stated
+                return tool(**kwargs)
+            return wrapper
+        out.append(make())
+    return out
+
+
 def _store_bot_reply(turn, reply):
     """Write the final reply onto every enquiry touched this turn. Without a final reply (503s, fallbacks
     failed, an error), mark the rows created or changed this turn "(no reply sent)"; an unchanged repeat keeps
@@ -1119,7 +1165,9 @@ def get_reply_details(history, client=None, sleep=_sleep, customer=None, tone=No
         if customer:
             customer = {**customer, "record": db.get_customer(customer["phone"])}
         config = types.GenerateContentConfig(system_instruction=build_system_prompt(DATA, customer, tone),
-                                             tools=track_enquiry_tools(bind_tools_to_customer(TOOLS, customer), turn))
+                                             tools=track_enquiry_tools(bind_stated_group_size(
+                                                 bind_tools_to_customer(TOOLS, customer),
+                                                 [m["content"] for m in history if m["role"] == "user"]), turn))
         response = generate_with_retry(client, contents, config, sleep=sleep, counter=counter)
     except Exception as e:
         _log(f"Chat error (not shown to customer): {type(e).__name__}: {e}")
@@ -1217,7 +1265,8 @@ def _extras(reply, turn, history, tone, is_error, guard_reason):
         _, _, size = chat_facts(customer_messages)
         situation = tone_dial.detect_situation(customer_messages, size)
         extra = tone_dial.decorations(tone, allowed, situation, tone_dial.writes_hinglish(customer_messages),
-                                      seed=len(customer_messages))
+                                      seed=len(customer_messages), used_punchlines=tone.get("used_punchlines", ()),
+                                      used_memes=tone.get("used_memes", ()))
         out["punchline"] = extra["punchline"]
         out["meme_situation"] = situation if extra["meme"] else None
     # A plan card is never offered on a refusal, an owner hand-off, a guard rewrite or an error.

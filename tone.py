@@ -220,22 +220,30 @@ def load_jokes(path=JOKES_PATH):
     return _JOKES
 
 
-def pick_punchline(situation, hinglish=False, seed=0, jokes=None):
+def pick_punchline(situation, hinglish=False, seed=0, jokes=None, used=()):
     """One line from data/jokes.json for this situation ("general" if none). Hinglish lines only when the
-    customer writes in Hinglish. Deterministic for a given seed (the chat length), so tests are stable."""
+    customer writes in Hinglish. Rotates through the list from the seed (the chat length) and skips lines already
+    shown in this chat (used); falls back to unused "general" lines, then None. Never repeats a line."""
     jokes = jokes or load_jokes()
-    entry = jokes["situations"].get(situation or "general") or jokes["situations"]["general"]
-    lines = (entry.get("hinglish") if hinglish else None) or entry["en"]
-    return lines[seed % len(lines)]
+    used = set(used or ())
+    for name in (situation or "general", "general"):
+        entry = jokes["situations"].get(name) or jokes["situations"]["general"]
+        lines = (entry.get("hinglish") if hinglish else None) or entry["en"]
+        for i in range(len(lines)):
+            line = lines[(seed + i) % len(lines)]
+            if line not in used:
+                return line
+    return None
 
 
-def decorations(tone, gate_allowed, situation, hinglish=False, seed=0):
+def decorations(tone, gate_allowed, situation, hinglish=False, seed=0, used_punchlines=(), used_memes=()):
     """What to add to a reply: {"punchline": str | None, "meme": bool}. Plain mode, a closed gate or level 0 add
     nothing. Level 1: one light line. Level 2: one light line plus one meme card, only for a meme situation."""
     if not gate_allowed or not tone or tone.get("mode") != "fun" or tone.get("level", 0) < 1:
         return {"punchline": None, "meme": False}
-    meme = tone.get("level") == 2 and situation in MEME_SITUATIONS
-    return {"punchline": pick_punchline(situation, hinglish, seed), "meme": meme}
+    # One card per situation, so a situation whose card was already shown in this chat gets no second card.
+    meme = tone.get("level") == 2 and situation in MEME_SITUATIONS and situation not in set(used_memes or ())
+    return {"punchline": pick_punchline(situation, hinglish, seed, used=used_punchlines), "meme": meme}
 
 
 BRAND_LINE = "from I can't to I just did"
