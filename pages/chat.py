@@ -220,10 +220,67 @@ for index, message in enumerate(st.session_state.messages):
         if message["role"] == "assistant":
             render_extras(message, index)
 
-# Empty chat: suggestion buttons that send their text as the customer's message.
+def fun_allowed():
+    """Fun extras (Surprise me, the quiz, the brand line) only when the customer has not picked Straight answers and
+    the humour gate was open on the latest reply (closed on safety, health, refunds, payments, owner hand-offs and
+    errors). A new chat counts as open."""
+    if current_toggle() == "plain":
+        return False
+    replies = [m for m in st.session_state.messages if m["role"] == "assistant" and not m.get("local")]
+    return not replies or replies[-1].get("gate_open", False)
+
+
+def start_quiz():
+    st.session_state.quiz = {"answers": []}
+
+
+def answer_quiz(pick):
+    st.session_state.quiz["answers"].append(pick)
+
+
+def close_quiz():
+    st.session_state.pop("quiz", None)
+
+
 suggested = None
 suggestions = st.empty()
-if not st.session_state.messages:
+if chat.TONE_MODE:
+    # Quick-reply chips after every reply. A chip sends its fixed message through the same path as typing it.
+    fun_ok = fun_allowed()
+    if not fun_ok:
+        close_quiz()  # the quiz never stays open on a safety, health, refund or payment topic
+    quiz = st.session_state.get("quiz")
+    with suggestions.container(key="chips"):
+        if quiz is not None:
+            with st.container(key="quiz-panel"):
+                st.caption(f"Which squad are you? · {tone_dial.QUIZ_LABEL}")
+                step = len(quiz["answers"])
+                if step < len(tone_dial.QUIZ):
+                    question, options = tone_dial.QUIZ[step]
+                    st.markdown(f"**{step + 1}/{len(tone_dial.QUIZ)} · {question}**")
+                    with st.container(horizontal=True):
+                        for i, (label, _) in enumerate(options):
+                            st.button(label, key=f"quiz-{step}-{i}", on_click=answer_quiz, args=(i,))
+                else:
+                    result = tone_dial.quiz_result(quiz["answers"], chat.DATA)
+                    st.markdown(f"You're **{result['squad']}** 🎉 Try **{result['activity_name']}** "
+                                f"(Rs {result['price']:,} per person). *{tone_dial.BRAND_LINE}.*")
+                    st.caption(f"Squad type is {tone_dial.QUIZ_LABEL}. Price from the activity list.")
+                    with st.container(horizontal=True):
+                        if st.button("Plan it for us", key="quiz-plan", type="primary"):
+                            suggested = tone_dial.quiz_plan_message(result)
+                            close_quiz()
+                        st.button("Close", key="quiz-close", on_click=close_quiz)
+        else:
+            chips = tone_dial.CHIPS + (tone_dial.FUN_CHIPS if fun_ok else ())
+            with st.container(horizontal=True, key="chip-row"):
+                for i, (label, message) in enumerate(chips):
+                    if st.button(label, key=f"chip-{i}"):
+                        suggested = message
+                if fun_ok:
+                    st.button(tone_dial.QUIZ_CHIP, key="chip-quiz", on_click=start_quiz)
+elif not st.session_state.messages:
+    # Empty chat: suggestion buttons that send their text as the customer's message.
     with suggestions.container(key="suggestions"):
         for col, text in zip(st.columns(len(SUGGESTIONS)), SUGGESTIONS):
             if col.button(text, key=f"suggest-{SUGGESTIONS.index(text)}", width="stretch"):
@@ -261,6 +318,7 @@ if prompt := (typed or suggested or spoken):
             user_messages = customer_texts()
             tone_now = tone_dial.read_tone(user_messages, toggle, st.session_state.saved_tone,
                                            group_size=chat.chat_facts(user_messages)[2])
+            tone_now["hinglish"] = tone_dial.writes_hinglish(user_messages)  # light Hinglish for friendly parts only
 
         with st.chat_message("assistant"):
             try:
@@ -275,6 +333,8 @@ if prompt := (typed or suggested or spoken):
             reply = details["reply"]
             st.markdown(shown(reply))
             message = {"role": "assistant", "content": reply}
+            if chat.TONE_MODE:
+                message["gate_open"] = details.get("gate_reason") == "ok"  # drives the fun chips and the quiz
             if details.get("punchline"):
                 message["punchline"] = details["punchline"]
             if details.get("meme_situation"):
@@ -293,3 +353,5 @@ if prompt := (typed or suggested or spoken):
             st.rerun()  # redraw the selector as "Straight answers"
         if chat.SQUAD_STORY and not has_source and current_story_source() is not None:
             st.rerun()  # this turn made a booking or plan: enable the Squad Story button at the top
+    if chat.TONE_MODE:
+        st.rerun()  # redraw so the quick-reply chips show under the new reply

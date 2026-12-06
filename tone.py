@@ -180,6 +180,8 @@ GATE_RES = {
                           r"lightning|thunder\w*|cyclone|is it safe|river safe|safe to|safety|unsafe|danger\w*|drown\w*)\b",
                           re.I),
     "refund": re.compile(r"\b(refund\w*|money back|chargeback)\b", re.I),
+    "payment": re.compile(r"\b(pay|pays|paying|paid|payment\w*|upi|gpay|paytm|phonepe|credit card|debit card|"
+                          r"card payment|bank transfer|deposit|advance payment|transaction\w*|invoice|receipt)\b", re.I),
     "cancel": re.compile(r"\b(cancel\w*)\b", re.I),
     "complaint": re.compile(r"\b(complain\w*|bad experience|rude|unhappy|disappointed|worst|angry|terrible|"
                             r"not happy|scam|cheated)\b", re.I),
@@ -188,7 +190,7 @@ GATE_RES = {
 
 def humour_gate(user_text, reply, *, rules_no=False, owner_bound=False, is_error=False):
     """(allowed, reason). Humour is OFF, in every tone including "Make it fun", for a check_rules "no", medical or
-    pregnancy questions, weather or river-safety questions, refunds, cancellations, complaints, anything sent to
+    pregnancy questions, weather or river-safety questions, refunds, payments, cancellations, complaints, anything sent to
     the owner, and any error or busy message. Checks the customer's latest message and the reply."""
     if is_error:
         return False, "error or busy message"
@@ -236,19 +238,79 @@ def decorations(tone, gate_allowed, situation, hinglish=False, seed=0):
     return {"punchline": pick_punchline(situation, hinglish, seed), "meme": meme}
 
 
+BRAND_LINE = "from I can't to I just did"
+
 TONE_PROMPTS = {
     "plain": ("TONE (style only; never changes RULES)\n"
               "- The customer wants straight answers. Put the direct answer in the first line, keep the reply short, "
               "no jokes, punchlines, emoji or banter.\n"
               "- If check_rules returned a verdict, still start from its verdict_text."),
     "fun": ("TONE (style only; never changes RULES)\n"
-            "- The customer is chatty and relaxed. Be warm and casual, still clear and short; at most one emoji.\n"
+            "- The customer is chatty and relaxed, likely a young first-timer planning a trip with friends. Be short, "
+            "warm and casual, with one or two emoji.\n"
+            "- A nervous first-timer: say first-timers are welcome, and reassure them only with facts in DATA (the "
+            "activity's safety_note, limits, duration). Never invent equipment, guides, training or safety facts.\n"
             "- Do NOT write jokes or punchlines yourself: the app adds at most one light line when it is appropriate.\n"
-            "- Never be playful about safety, ages, weights, medical questions, pregnancy, weather, refunds, "
-            "cancellations or complaints. Reply in English.\n"
+            "- No emoji and no playfulness about safety, ages, weights, medical questions, pregnancy, weather, refunds, "
+            "payments, cancellations or complaints. Reply in English.\n"
             "- If check_rules returned a verdict, still start from its verdict_text."),
 }
 
+HINGLISH_PROMPT = ("- The customer writes in Hinglish: you may write the friendly parts (greeting, encouragement) in "
+                   "light Hinglish, in Roman letters. Every safety or booking verdict (age, weight, slot, places left, "
+                   "owner hand-over) stays in plain English, copied from verdict_text, in the same reply.")
+
 
 def prompt_section(tone):
-    return TONE_PROMPTS.get((tone or {}).get("mode"), "")
+    tone = tone or {}
+    text = TONE_PROMPTS.get(tone.get("mode"), "")
+    if text and tone.get("mode") == "fun" and tone.get("hinglish"):
+        text = text.replace(" Reply in English.", "") + "\n" + HINGLISH_PROMPT
+    return text
+
+
+# ---------- quick-reply chips and the "Which squad are you?" quiz (code only, no model call) ----------
+
+# (label, message sent). The message goes through exactly the same path as typing it.
+CHIPS = (("I'm a first-timer", "I'm a first-timer"),
+         ("Plan for my group", "Plan for my group"),
+         ("What does it cost?", "What does it cost?"))
+FUN_CHIPS = (("Surprise me ✨", "Surprise me"),)  # shown only when the humour gate is open and not Straight answers
+QUIZ_CHIP = "Which squad are you? 🎲"
+QUIZ_LABEL = "for fun, not real data"
+
+# Four questions; every option points at an activity id in data/resort.json ("cheapest" = lowest price in the data).
+QUIZ = (
+    ("Your squad's energy?", (("Full send", "rafting"), ("Chill but curious", "kayaking"), ("Quick thrill", "zipline"))),
+    ("Water or no water?", (("Bring on the river", "rafting"), ("Calm lake, please", "kayaking"),
+                            ("Stay dry", "zipline"))),
+    ("The night plan?", (("Campfire and stars", "camping"), ("Early night, big day", "rafting"),
+                         ("Whatever's fun", "zipline"))),
+    ("Budget mood?", (("Keep it cheap", "cheapest"), ("Worth it for the story", "rafting"),
+                      ("Split it and chill", "camping"))),
+)
+SQUAD_TYPES = {"rafting": "The Rapid Riders", "kayaking": "The Lake Drifters", "zipline": "The Sky Screamers",
+               "camping": "The Campfire Crew"}
+
+
+def quiz_result(answers, data):
+    """answers: the chosen option index for each question. Returns {"squad", "activity_id", "activity_name",
+    "price"}: the activity with the most votes (ties go to data order). Only activities in data are suggested."""
+    activities = {a["id"]: a for a in data["activities"]}
+    cheapest = min(activities.values(), key=lambda a: a["price_per_person_inr"])["id"]
+    votes = {}
+    for (_, options), pick in zip(QUIZ, answers):
+        target = options[pick][1]
+        target = cheapest if target == "cheapest" else target
+        if target in activities:
+            votes[target] = votes.get(target, 0) + 1
+    order = list(activities)
+    best = max(order, key=lambda a: (votes.get(a, 0), -order.index(a))) if votes else order[0]
+    activity = activities[best]
+    return {"squad": SQUAD_TYPES.get(best, "The Squad"), "activity_id": best, "activity_name": activity["name"],
+            "price": activity["price_per_person_inr"]}
+
+
+def quiz_plan_message(result):
+    """The message the "Plan it for us" button sends through the normal chat path."""
+    return f"Plan it for us: {result['activity_name']}"
