@@ -319,6 +319,9 @@ if prompt := (typed or suggested or spoken):
             tone_now = tone_dial.read_tone(user_messages, toggle, st.session_state.saved_tone,
                                            group_size=chat.chat_facts(user_messages)[2])
             tone_now["hinglish"] = tone_dial.writes_hinglish(user_messages)  # light Hinglish for friendly parts only
+            # Never the same joke or meme card twice in one chat: what was already shown, from the saved chat.
+            tone_now["used_punchlines"] = [m["punchline"] for m in st.session_state.messages if m.get("punchline")]
+            tone_now["used_memes"] = [m["meme"] for m in st.session_state.messages if m.get("meme")]
 
         with st.chat_message("assistant"):
             try:
