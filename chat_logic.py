@@ -876,7 +876,14 @@ CLAIM_RE = re.compile(r"\b(can (do|join|go|try|ride|take part|participate|raft|k
                       r"|(would|will) be able to|(is|are) (allowed|eligible|old enough|fine|ok|okay|welcome)|fine to"
                       r"|meets? the (age|weight)|good to go|go ahead|no problem|absolutely|of course)\b", re.I)
 # Replies that open with approval.
-APPROVAL_START_RE = re.compile(r"(yes|yeah|yep|yup|sure|absolutely|of course|definitely|certainly|great news|good news)\b", re.I)
+APPROVAL_START_RE = re.compile(r"(yes|yeah|yep|yup|sure|absolutely|of course|definitely|certainly|great news|good news"
+                               # Hinglish (and casual) approval openers: a Hinglish "yes" is still a yes.
+                               r"|haan|haa|han|ha|haanji|ji haan|bilkul|pakka|done|ho jayega|ho jaayega|ho jaega|chalega"
+                               r"|chal jayega|mast|theek hai|thik hai|thik h|koi baat nahi|koi problem nahi|tension mat lo)\b",
+                               re.I)
+# Hinglish claims anywhere in a reply ("bilkul kar sakte ho", "ho jayega"): checked like the English CLAIM_RE.
+HINGLISH_CLAIM_RE = re.compile(r"\b(bilkul|pakka|ho jayega|ho jaayega|ho jaega|chalega|chal jayega|koi problem nahi"
+                               r"|kar sakt(a|e|i)( ho| hai| hain| h)?|ja sakt(a|e|i)( ho| hai| hain| h)?)\b", re.I)
 # Words that show the claim is about a particular person (an age or a child).
 PERSON_RE = re.compile(r"\b(\d{1,2})[- ]?(year|yr)s?\b|\b(kid|kids|child|children|son|daughter|teen|teenager|age|aged)\b", re.I)
 
@@ -972,7 +979,8 @@ def _code_checks(customer_messages, turn):
 
 
 def _reads_as_approval(reply):
-    return bool(APPROVAL_START_RE.match(re.sub(r"^[^A-Za-z0-9]+", "", reply or "")) or CLAIM_RE.search(reply or ""))
+    return bool(APPROVAL_START_RE.match(re.sub(r"^[^A-Za-z0-9]+", "", reply or "")) or CLAIM_RE.search(reply or "")
+                or HINGLISH_CLAIM_RE.search(reply or ""))
 
 
 def _starts_with(reply, word):
@@ -1001,7 +1009,7 @@ def guard_reply(reply, turn, customer_messages=()):
         if unsure and _reads_as_approval(reply):
             return " ".join(r["verdict_text"] for r in unsure), "not fully checked"
         return reply, None
-    if turn.saved_enquiry or not (CLAIM_RE.search(reply) and PERSON_RE.search(reply)):
+    if turn.saved_enquiry or not ((CLAIM_RE.search(reply) or HINGLISH_CLAIM_RE.search(reply)) and PERSON_RE.search(reply)):
         return reply, None
     mentioned = [a for a in _activities_in(reply) if _limits_text(a) != "no age or weight limits"]
     if not mentioned:
