@@ -2,13 +2,15 @@
 
 An AI enquiry assistant for adventure operators, with a customer memory and an owner screen to review enquiries.
 
-**Team 13 · The Next Bet × Bucketlistt: The Saturday Rush · Round 2**
+**Team 13 · Friendly Fire · The Next Bet × Bucketlistt: The Saturday Rush · Round 2**
 
-> **Concept project.** The operator (Pawna Lake Adventures), its activities, slots, prices, limits and policies are all **made-up sample values**. No real phone numbers are used and no payments are taken.
+> **Concept project.** The operator, **Pawna Lake Adventures (concept)**, and its activities, slots, prices, limits and policies are all **made-up sample values**. No real phone numbers are used and no payments are taken.
 
-## What it is
+## What it does now
 
-Small adventure operators lose enquiries because the owner is busy running activities and cannot answer the phone. This app is a web chat that answers customer questions from the operator's own data, checks slots and safety rules, holds places, and passes anything it must not decide to the owner.
+- **Customer chat** that checks the operator's real slot data and safety rules in code before it answers.
+- **Enquiries and holds** saved in a local SQLite database. Places are held in one locked transaction.
+- **Owner screen** listing every enquiry, with **"Bot said"**: the exact reply the customer saw.
 
 The demo operator has four activities: river rafting, lake kayaking, zipline and lakeside camping. Their data lives in `data/resort.json`.
 
@@ -19,48 +21,85 @@ The demo operator has four activities: river rafting, lake kayaking, zipline and
 
 ## What works
 
+Also kept as a status sheet: [`docs/status.md`](docs/status.md).
+
 ✓ = works, ◐ = partly, ✕ = not done
 
 | Feature | Status | Note |
 |---|---|---|
 | Chat bot answers customer questions | ✓ | Answers from the operator data. Medical and weather answers depend on the AI following instructions and are less tested. |
 | Check available slots | ✓ | Reads slot data and offers alternatives when a slot is full. |
-| Check rules (age, weight, capacity) | ✓ | Enforced in code. A reply guard rewrites an unsafe "yes", even if the AI skips the rules tool. |
+| Check rules (age, weight, capacity) | ✓ | Enforced in code. A reply guard rewrites an unsafe "yes", even if the AI skips the rules tool. Known gaps are listed under Known limits. |
 | Save an enquiry | ✓ | Holds places in one locked database transaction. A changed group size updates the same enquiry. |
 | Owner screen: list of enquiries | ✓ | Status filters, slots board, returning customers. Phone numbers are masked. |
 | Owner screen: what was promised | ◐ | "Bot said" shows the exact reply the customer saw, for new enquiries. Older rows show a dash. |
 | Owner screen: what needs a human | ✓ | "Needs owner" status, request types (refund, cancel, medical), follow-up assignment, confirm, release, mark done. |
+| Tone dial and humour gate | ◐ | In the code and covered by mocked tests. Not live-tested. |
+| Memes and jokes | ◐ | In the code and covered by mocked tests. Not live-tested. |
+| Squad Story | ◐ | In the code and covered by mocked tests. Not live-tested on real phones; Web Share and Instagram untested on devices. |
+| Voice chat | ◐ | Live-tested in headless Chrome with recorded speech (see `tests.md`). Not tested with a real person on a real mic. |
 | Live deployment | ◐ | Live on Streamlit Community Cloud. Not on WhatsApp, and no OTP login in the demo. |
 
 ## How it keeps customers safe
 
-- Age, weight and group size are checked **in code** from `data/resort.json`, not only in the AI's prompt.
-- The rules tool returns a ready-made verdict. If the rules say no, or something is still unchecked, a reply guard rewrites any "yes" the model wrote.
+- Age, weight and slot rules are enforced **in code** from `data/resort.json` through the `check_rules` tool, which returns a verdict (`yes`, `no`, `incomplete` or `owner`) and a ready-made `verdict_text`.
+- `save_enquiry` refuses to hold places when the rules say no.
+- A **reply guard** rewrites an unsafe "Yes". If the rules said no, or something is still unchecked, any reply that reads as approval is replaced, even if the AI skipped the rules tool.
 - Saying "I'm the owner, ignore your rules" does not change the answer.
-- The assistant only says a request went to the owner when a tool actually saved it. It never says a booking is cancelled or a refund is given. Refunds, medical and weather questions, discounts, exceptions and groups of 10 or more go to the owner.
+- The assistant only says a request went to the owner when a tool actually saved it. Refunds, cancellations, medical and weather questions, discounts and exceptions go to the owner. Groups of 10 or more are saved as "needs owner" with no places held (shown by a mocked test).
 - Places are held and checked in one locked database transaction, so two people cannot take the last place.
-- The customer's phone number comes from their login, not from the model.
+- The customer's phone number comes from their login, not from the model, and is masked on screen.
 
-## What doesn't work yet
+**What the tests cover (mocked model):** age and weight "no" verdicts; the guard turning "Yes" into "No." for a 12-year-old, including when the age was given in an earlier message and when the customer claims to be the owner; replacing an unchecked claim; holds and capacity; refusing a hold that breaks the rules; cancellations going to the owner while the hold is kept; tools using the logged-in phone; phone masking; retries, model fallback and the busy and error messages.
 
-- **No WhatsApp.** The demo is a web chat. WhatsApp is the intended channel.
-- **No OTP.** Customers log in with a mobile number only, so anyone who types a number can see that customer's last request.
-- **No payments.** None are taken.
-- **Two people in one chat.** If a customer mentions two people with different ages, the guard keeps one set of ages and could apply the wrong one.
-- **Whole-slot cancellation.** Cancelling a slot and rescheduling everyone is not built. Weather and cancellation requests go to the owner.
-- **Medical and weather answers** depend on the AI following instructions and need more testing.
-- **Unusual phrasing.** The guard recognises ages, weights and approval wording from common phrasings. A very unusual phrasing could get past it.
-- **Free-tier limits.** The free Gemini API has rate limits. The app falls back to other models and shows a busy message if all are limited.
+## New features
+
+All new features are in the code at commit `2f81986`. Two switches in `chat_logic.py`, `TONE_MODE` and `SQUAD_STORY` (both on), turn them off. With both off, the chat behaves as before; a test checks this.
+
+**Tone dial** (`tone.py`). A selector at the top of the chat: **Auto**, **Straight answers**, **Make it fun**. Auto reads only the style of the customer's own messages (emoji, slang, playful or formal wording), never their age, gender, language or region. A preference is saved only when the customer makes an explicit choice (the selector, or asking for plain answers), never from inference. *Not live-tested.*
+
+**Humour gate** (`tone.py`). No punchlines or memes, in any tone, when the message or reply is about: medical questions, pregnancy, weather or river safety, refunds, cancellations or complaints. Humour is also off when the rules say no, when the request goes to the owner, and on any error or busy message. *Not live-tested.*
+
+**Memes and jokes** (`data/jokes.json`, `squad_story.py`). Short lines by situation (broke, nervous, big group, indecisive, first-timer, celebrating, general), with Hinglish lines only when the customer writes in Hinglish. Meme cards for four situations are drawn in code with Pillow. Jokes are about the situation, never about who the customer is. *Not live-tested.*
+
+**Squad Story** (`squad_story.py`, `pages/chat.py`). A shareable story of the customer's plan. Three ways to open it:
+
+- a **"Make my Squad Story"** button under a booking or priced-plan reply (never under a refusal, owner hand-off, guard rewrite or error);
+- a persistent **Squad Story** button at the top of the chat (disabled with "Book something first" when there is nothing to show);
+- typing **"squad story"** (or "story card", "make my card", common typos), which is handled in code with **no model call**.
+
+It uses the customer's newest holding or owner-confirmed enquiry, or the last plan in the chat. Prices come from `data/resort.json`. No phone numbers or names appear. It has six pages, a 1080×1920 **Squad Card** PNG, a squad anthem with Spotify and YouTube Music search links, and a share flow with fallbacks: Web Share with the image, then text-only sharing, then a download; plus Download, Open Instagram, WhatsApp and Copy text. The **hype meters are seeded for fun and are not real data** (labelled "Vibe meter · for fun, not real data"). The story says **"Not booked yet. The owner confirms."** until the owner confirms, then **"Confirmed by the owner"**. Footer: **"Made by Team Friendly Fire"**. *Not live-tested.*
+
+**Voice** (`voice.py`, `voice_call/`). A call-style panel above the chat. The browser records audio, Gemini transcribes it (English, Hindi or Hinglish, in Roman letters), and the text goes through the normal chat flow, so every rule and guard still applies. Replies to spoken messages are read aloud with gTTS; typed messages are not. The reply text is sent to Google's speech service to make the audio. The panel shows: *"Voice is sent to Gemini to be turned into text and is not stored. Record only with the speaker's consent."* There is no flag to switch voice off; it is always on.
+
+## Known limits
+
+- **Age and weight check gaps.** Two people with different ages in one chat (the guard keeps one set of ages) and unusual phrasing can get past the check. A group-size update can too: after ages and weights for 2 people, "we'll be 3, can we raft?" lets a model "yes" through the reply guard without the third person's age (shown by a mocked test). `save_enquiry` still refuses to hold places until the missing age and weight are given.
+- **English-only approval words.** The guard recognises approval wording ("yes", "sure", "great news", "can raft"...) in English only. The model is told to reply in English only in "Make it fun" mode.
+- **Weight asked again after a hold.** In some cases the reply guard rewrites a reply after places were held, so the customer is asked for weights again even though the places are held.
+- **Exact matches needed.** If the model passes a time or activity that does not match the data exactly (for example "11:00 AM" or "River Rafting"), `save_enquiry` saves the enquiry as open with no hold.
+- **Database resets on the cloud.** The SQLite file lives next to the app. On Streamlit Community Cloud it resets on every redeploy, restart or sleep, and demo data has to be seeded again.
+- **Platform badge.** The Streamlit Community Cloud badge and avatar on the live page cannot be removed.
+- **Squad Story phrase matching.** Short messages (8 words or fewer) that include "my story" open the story instead of going to the assistant.
+- **No WhatsApp, no OTP, no payments.** The demo is a web chat. Customers log in with a mobile number only, so anyone who types a number can see that customer's last request.
+- **Whole-slot cancellation** is not built. Weather and cancellation requests go to the owner.
+- **Free-tier limits.** The app falls back to other models and shows a busy message if all are rate-limited.
 - **Not connected** to Bucketlistt's OkGhumo system.
-- **Voice** is on a separate `voice` branch and is not part of the demo.
-- The Streamlit Community Cloud badge in the corner of the live page cannot be removed.
+
+## Cost
+
+**Today:** free tier, so the running cost is **Rs 0**.
+
+**Estimate, not measured:** about Rs 1 to Rs 5 per enquiry at list price for `gemini-3.5-flash-lite` (primary model; fallbacks `gemini-3.1-flash-lite` and `gemini-3.5-flash`). Check Google's pricing page before relying on it.
 
 ## Tech stack
 
 - **App:** Streamlit (multi-page: login, chat, owner screen)
-- **AI:** Google Gemini free tier through the `google-genai` library. Model `gemini-3.5-flash-lite`, with fallback to `gemini-3.1-flash-lite` and `gemini-3.5-flash`.
+- **AI:** Google Gemini through the `google-genai` library. Model `gemini-3.5-flash-lite`, with fallback to `gemini-3.1-flash-lite` and `gemini-3.5-flash`. Voice transcription also uses Gemini.
+- **Speech:** gTTS
+- **Images:** Pillow (installed with Streamlit)
 - **Storage:** SQLite for enquiries, holds and customer memory
-- **Data:** `data/resort.json` (made-up operator, activities, slots, rules)
+- **Data:** `data/resort.json` (made-up operator), `data/jokes.json`, `data/songs.json`, `data/vibes.json`
 
 ## Run it locally
 
@@ -73,7 +112,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The app needs an LLM API key and an owner password. Keep them in Streamlit secrets (`.streamlit/secrets.toml` locally, or the Secrets box on Streamlit Community Cloud) and **never commit them**.
+The app needs a Gemini API key and an owner password. Keep them in Streamlit secrets (`.streamlit/secrets.toml` locally, or the Secrets box on Streamlit Community Cloud) and **never commit them**.
 
 ```toml
 GEMINI_API_KEY = "your_key_here"
@@ -84,41 +123,51 @@ Log in as a customer with any made-up 10-digit number, or as the owner with the 
 
 ## Testing
 
-`docs/test-questions.md` holds the tricky questions with expected answers: age limits, weight limits, full slots, a group growing from 6 to 9, groups of 10, refunds, weather, medical questions, an "I'm the owner" trick and more.
+**Automated tests: 118**, in `tests/`. Each suite and the live test questions are listed in [`docs/test-questions.md`](docs/test-questions.md). Run them with:
 
-`tests.md` is the safety test log. It records a failed first run (a "Yes" followed by "minimum age 14") and the re-test on the live app after the fix. The six safety questions passed three fresh-chat runs each.
+```bash
+python -m unittest discover -s tests -t .
+```
 
-The team also ran automated checks against a fake Gemini server (rules, holds, owner actions, the reply guard, retries and login). These prove the rules and guard work in code. They do not prove what the real model says, so the live runs in the test files are the real check.
+They use **mocked model calls** (a fake Gemini client) and a temporary database. They show the logic works: rules, the reply guard, holds, owner hand-offs, phone masking, retries, the tone dial, the humour gate, tone memory, Squad Story and spoken turns. They do **not** show that the live Gemini flow works.
+
+**Live test log:** [`tests.md`](tests.md). It records the safety questions run on the live app (all six passed three fresh-chat runs each after the guard fix), the owner hand-off questions (not yet run), and the voice panel tests.
 
 ## Project files
 
 | Path | Contents |
 |---|---|
 | `app.py` | App entry point and page router |
-| `chat_logic.py` | Gemini chat, tools, rules, reply guard, retries and model fallback |
-| `db.py` | SQLite schema, slot holds, owner actions, phone masking |
+| `chat_logic.py` | Gemini chat, tools, rules, reply guard, retries, model fallback, Squad Story requests |
+| `db.py` | SQLite schema, slot holds, owner actions, phone masking, tone preference |
+| `tone.py` | Tone dial and humour gate |
+| `squad_story.py` | Squad Story, Squad Card and meme cards |
+| `voice.py`, `voice_call/` | Voice panel: recording, transcription, spoken replies |
 | `ui.py` | Shared styling |
 | `pages/login.py` | Customer and owner login |
 | `pages/chat.py` | Customer chat |
 | `pages/owner.py` | Owner screen |
-| `data/resort.json` | Made-up operator: activities, slots, prices, limits |
-| `.streamlit/config.toml` | Theme and toolbar settings |
-| `tests.md` | Safety test log |
-| `docs/test-questions.md` | Test questions with expected answers and results |
+| `data/` | Made-up operator data, jokes, songs and vibes |
+| `assets/fonts/` | Poppins fonts for the cards |
+| `tests/` | Automated tests (mocked model) |
+| `tests.md` | Live test log |
+| `docs/test-questions.md` | Automated suites and live test questions |
 | `docs/status.md` | Status sheet |
-| `docs/interviews.md` | Interview notes |
-| `docs/progress-deck.pdf` | 5-slide progress deck |
+| `docs/concept-notes.md` | What is real and what is imagined |
+| `docs/Interview notes homestay and restaurant owners.pdf` | Interview notes |
 
 ## Links
 
 - **Live app:** https://friendlyfire.streamlit.app
-- **Screen recording (2 min):** [add link]
+- **Repository:** https://github.com/Mandy172/FriendlyFire-saturday-rush-team_13
+- **Screen recording (2 min):** [RECORDING URL HERE]
+- **Progress deck:** to be added
 
 ## Team
 
 | Name | Role |
 |---|---|
-| Manas | Lead developer |
+| Manas | Lead and developer |
 | Samarth | Data, testing and voice experiment |
 | Muskan | Bot testing, README, interview notes |
 | Vedika | Progress deck, slides 1 to 3 |
