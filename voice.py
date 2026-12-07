@@ -1,4 +1,4 @@
-"""voice.py: call-style voice chat for the Pavana Adventure Desk.
+"""voice.py: call-style voice chat for Pawna Lake Adventures (concept).
 
 A custom component (voice_call/, plain HTML, CSS and JS) shows the customer and the assistant side by side.
 Each ring follows a live voice level: the mic on the left, the spoken reply on the right.

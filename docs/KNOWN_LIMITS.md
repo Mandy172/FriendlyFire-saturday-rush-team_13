@@ -1,10 +1,10 @@
 # Known limits
 
-Pawna Lake Adventures (concept). Branch `polish`, 7 December 2026.
+Pawna Lake Adventures (concept). Updated 7 December 2026.
 
 Only what is still open. Each fix below is covered by mocked tests only and **has not been re-checked on the live app yet**.
 
-## Fixed on this branch (mocked tests; live check still to do)
+## Fixed since the hackathon (mocked tests; live check still to do)
 
 | Bug | Fix | Tests |
 |---|---|---|
@@ -14,6 +14,10 @@ Only what is still open. Each fix below is covered by mocked tests only and **ha
 | Same joke or meme card twice in a chat | Jokes rotate and skip lines already shown; one meme card per situation per chat | `tests/test_group_size_fix.py` |
 | Weight asked again after places were held | A hold this turn replaces an earlier "incomplete" or "owner" check of the same activity. A "no" is never dropped. | `tests/test_known_bugs.py` |
 | "11:00 AM" or "River Rafting" saved as open with nothing held | Activity names and times are normalised to the data's own values before the tools run (`normalise_tool_args`) | `tests/test_known_bugs.py` |
+| An earlier "12-year-old" applied to a later group of two adults ("person 1 is 12") | "ages and weights 18 19 and 50 60" is read in code; an earlier age left out of a stated group gets "Is the 12-year-old coming too?" before anything is held, and a yes still gets No | `tests/test_preview_fixes.py` |
+| Two Squad Story viewers on one page crashed the app (duplicate widget key) | One viewer at a time, and every viewer key carries the message index | `tests/test_preview_fixes.py` |
+| Slot cards shown under a reply that had just held places | The booking card is shown instead | `tests/test_preview_fixes.py` |
+| The sample slots were fixed to 12 and 13 December 2026, so the demo would run out of bookable slots | Slot dates roll forward by whole weeks when the data is read, so the earliest slot is the next upcoming Saturday or later; times, capacities and weekdays are unchanged, and `data/resort.json` is not edited (`enquiry/rolling.py`) | `tests/test_rolling_dates.py` |
 
 ## Still open
 
