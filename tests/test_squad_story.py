@@ -286,7 +286,7 @@ class ChatPageFlagsOn(unittest.TestCase):
         at.button(key="story-open-1").click().run()
         self.assertFalse(at.exception)
         self.assertEqual(at.session_state["story"], {"index": 1, "page": 0, "shuffle": 0})
-        at.text_input(key="squad_name").set_value("Asha's Lake Crew").run()
+        at.text_input(key="squad_name-1").set_value("Asha's Lake Crew").run()
         doc = story_doc(at)
         self.assertEqual(doc.count('<section class="page'), 6)
         self.assertIn("Lake Crew", doc)

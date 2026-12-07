@@ -58,6 +58,12 @@ AGE_RES = [
 
 
 
+# "ages and weights 18 19 and 50 60": the ages first, then the weights, in one list (kg optional).
+AGES_WEIGHTS_RE = re.compile(r"\bages?\s*(?:and|&|/|,)\s*weights?\s*(?:are|is|:|-|of)?\s*"
+                             r"((?:\d{1,3}(?:\.\d+)?\s*(?:kgs?|kilos?|kilograms?)?\s*(?:,|and|&)?\s*)+)", re.I)
+
+
+
 WEIGHT_RE = re.compile(r"\b(\d{2,3}(?:\.\d+)?)\s*(?:kg|kgs|kilo|kilos|kilograms?)\b", re.I)
 
 
@@ -117,11 +123,18 @@ def _activities_in(text):
 def facts_from_message(text: str) -> tuple[list[int], list[float], int | None]:
     """Ages, weights and group size the customer stated in this message (parsed in code, never by the model)."""
     text = text or ""
-    ages = []
+    ages, paired = [], []
+    both = AGES_WEIGHTS_RE.search(text)
+    if both:
+        numbers = re.findall(r"\d{1,3}(?:\.\d+)?", both.group(1))
+        if numbers and len(numbers) % 2 == 0:  # an even list: first half ages, second half weights
+            half = len(numbers) // 2
+            ages, paired = [int(float(x)) for x in numbers[:half]], [float(x) for x in numbers[half:]]
+            text = text[:both.start()] + " " + text[both.end():]
     for pattern in AGE_RES:
         for m in pattern.finditer(text):
             ages += [int(x) for x in re.findall(r"\d{1,2}", m.group(1))]
-    weights = [float(m.group(1)) for m in WEIGHT_RE.finditer(text)]
+    weights = paired + [float(m.group(1)) for m in WEIGHT_RE.finditer(text)]
     sizes = [int(m.group(1)) for p in GROUP_RES for m in p.finditer(text)]
     size = sizes[-1] if sizes else None
     if size and ALL_RE.search(text):  # "for 6, all age 20, 60 kg"
@@ -133,17 +146,86 @@ def facts_from_message(text: str) -> tuple[list[int], list[float], int | None]:
 
 
 
-def chat_facts(customer_messages: Sequence[str]) -> tuple[list[int], list[float], int | None]:
-    """The per-chat record: latest stated ages, weights and group size across the customer's messages in this chat
-    (oldest first). A later message that states a value replaces the earlier one. Built from the chat's own history,
-    so it starts empty for every new chat and is gone after logout (the history is cleared)."""
-    ages, weights, size = [], [], None
+# The answer to "Is the 12-year-old coming too?". A no is checked first ("no, he's not coming").
+COMING_NO_RE = re.compile(r"^\W*(no|nope|nah|nahi|nahin|na)\b|\b(not coming|isn'?t coming|aren'?t coming|won'?t come"
+                          r"|not joining|isn'?t joining|staying (home|back)|nahi aa|just (the )?(two|2|three|3|us|adults)"
+                          r"|only (the )?(two|2|three|3|us|adults)|without (him|her|them|the (kid|child)))\b", re.I)
+COMING_YES_RE = re.compile(r"^\W*(yes|yeah|yep|yup|haan|haa|han|ha|haanji|ji haan|ji|sure|ofc|of course|bilkul|correct"
+                           r"|right)\b|\b(coming|joining|comes along|aa raha|aa rahi|aayega|aayegi)\b", re.I)
+
+
+def coming_answer(text: str) -> bool | None:
+    """The customer's answer to "Is the 12-year-old coming too?": True, False, or None when it is not clear."""
+    if COMING_NO_RE.search(text or ""):
+        return False
+    if COMING_YES_RE.search(text or ""):
+        return True
+    return None
+
+
+def _not_in(earlier, group):
+    """Ages from the earlier list that the new group does not account for (a multiset difference)."""
+    left = list(group)
+    out = []
+    for age in earlier:
+        if age in left:
+            left.remove(age)
+        else:
+            out.append(age)
+    return out
+
+
+def _walk_facts(customer_messages):
+    """Ages, weights, group size and the ages still waiting for a "coming too?" answer, oldest message first.
+    A message that gives the whole group explicitly (as many ages as people) replaces the earlier ages. If an age
+    mentioned earlier is left out of that group, and it was a single person's age (no group size yet) or a minor's,
+    it is not dropped silently: it waits for the customer to say whether that person is coming. "Yes" adds them
+    to the group (so the rules check them); "no" leaves the stated group; anything else keeps the question open."""
+    ages, weights, size, pending = [], [], None, []
     for message in customer_messages:
+        if pending:
+            answer = coming_answer(message)
+            if answer:
+                ages, size = ages + pending, (size or len(ages)) + len(pending)
+            if answer is not None:
+                pending = []
         a, w, n = facts_from_message(message)
         if n is None and size:
             n = size + added_people(message) if added_people(message) else None
+        if a and n and len(a) == n:
+            left_out = _not_in(ages, a)
+            if left_out and (size is None or any(x < 18 for x in left_out)):
+                pending = left_out
         ages, weights, size = a or ages, w or weights, n or size
-    return ages, weights, size
+    return ages, weights, size, pending
+
+
+def chat_facts(customer_messages: Sequence[str]) -> tuple[list[int], list[float], int | None]:
+    """The per-chat record: latest stated ages, weights and group size across the customer's messages in this chat
+    (oldest first). A later message that states a value replaces the earlier one; see _walk_facts for an earlier
+    age left out of a stated group. Built from the chat's own history, so it starts empty for every new chat and
+    is gone after logout (the history is cleared)."""
+    return _walk_facts(customer_messages)[:3]
+
+
+def coming_too_pending(customer_messages: Sequence[str]) -> list[int]:
+    """Ages mentioned earlier but left out of the group the customer stated, still waiting for a yes or no."""
+    return _walk_facts([m for m in customer_messages if m])[3]
+
+
+def answered_coming_too(customer_messages: Sequence[str]) -> bool:
+    """True when the latest message answered "Is the ...-year-old coming too?" (yes or no)."""
+    messages = [m for m in customer_messages if m]
+    return bool(messages) and bool(coming_too_pending(messages[:-1])) and not coming_too_pending(messages)
+
+
+def coming_too_question(ages: Sequence[int]) -> str:
+    """The question asked in code before answering, e.g. "Is the 12-year-old coming too? ..."."""
+    people = [f"the {age}-year-old" for age in ages]
+    who = people[0] if len(people) == 1 else ", ".join(people[:-1]) + " and " + people[-1]
+    verb = "Is" if len(people) == 1 else "Are"
+    return (f"{verb} {who} coming too? Earlier you mentioned {who}, but this booking lists only the people you "
+            "just gave. Please reply yes or no, so I check the rules for the right group.")
 
 
 

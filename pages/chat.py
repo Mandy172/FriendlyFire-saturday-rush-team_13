@@ -188,7 +188,7 @@ def story_viewer(message: dict, index: int) -> None:
     viewer = st.session_state.story
     with st.container(key=f"squad-story-{index}"):  # not "card-*": the story card is its own frame
         st.markdown("**Squad Story**")
-        raw_name = st.text_input("Squad name (optional)", max_chars=story.SQUAD_MAX, key="squad_name",
+        raw_name = st.text_input("Squad name (optional)", max_chars=story.SQUAD_MAX, key=f"squad_name-{index}",
                                  placeholder=story.DEFAULT_SQUAD)
         squad = story.sanitize_squad_name(raw_name, banned_words=customer["name"].split())
         plan, meters, anthem, card = story_assets(
@@ -348,12 +348,12 @@ if prompt := (typed or suggested or spoken):
         st.markdown(shown(prompt))
 
     if story_turn:
+        # Not drawn inline: an open viewer under an earlier message was already drawn above in this run. The rerun
+        # draws the chat once from session state, so exactly one viewer shows (the one just opened).
         message = add_story_turn(index_offset=0)
-        with st.chat_message("assistant"):
-            st.markdown(message["content"])
-            render_extras(message, len(st.session_state.messages))
         st.session_state.messages.append(message)
-        voice.say(message["content"])  # spoken turns only
+        voice.say(message["content"])  # spoken turns only (reruns by itself)
+        st.rerun()
     else:
         tone_now = None
         if chat.TONE_MODE:
