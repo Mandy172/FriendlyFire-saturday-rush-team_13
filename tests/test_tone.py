@@ -1,10 +1,10 @@
 """Tone dial, humour gate, plain mode and meme cards (mocked model)."""
 import unittest
 
-from tests import _env
-from tests._env import CUSTOMER, chat, history
 import squad_story as story
 import tone
+from tests import _env
+from tests._env import CUSTOMER, chat, history
 
 FUN = {"mode": "fun", "level": 2, "reason": "test"}
 PLAIN = {"mode": "plain", "level": 0, "reason": "test"}
@@ -142,6 +142,7 @@ class PlainMode(unittest.TestCase):
 class MemeCard(unittest.TestCase):
     def test_renders_each_template(self):
         from io import BytesIO
+
         from PIL import Image
         for situation in tone.MEME_SITUATIONS:
             png = story.render_meme_card(situation)

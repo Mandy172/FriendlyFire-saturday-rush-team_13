@@ -5,10 +5,10 @@ import sqlite3
 import unittest
 from contextlib import closing
 
+import squad_story as story
 from tests import _env
 from tests._env import CUSTOMER, PHONE, chat, db, history
 from tests.test_squad_story import story_doc
-import squad_story as story
 
 HELD = "I've held 4 places for you at 11:00 on Saturday 2026-12-12 (in 6 days). The owner will confirm on WhatsApp."
 BOOK = dict(customer_name=CUSTOMER["name"], phone=PHONE, activity="rafting", date="2026-12-12", time="11:00",
@@ -241,9 +241,7 @@ class ButtonStillHidden(unittest.TestCase):
             "group of 10": ("rafting for 10", lambda tools, **_: (tools["save_enquiry"](**{
                 **BOOK, "customer_name": "x", "phone": "x", "group_size": 10, "ages": [20] * 10,
                 "weights_kg": [60] * 10}), "Passed to the owner.")[1]),
-            "guard rewrite": ("ages 20 21 22 23 rafting for 4", lambda tools, **_: (tools["check_rules"](
-                activity_id="rafting", ages=[20, 21, 22, 23]), tools["save_enquiry"](**{**BOOK, "customer_name": "x",
-                "phone": "x"}), "Great news! " + HELD)[2]),
+            "guard rewrite": ("we are 3 for rafting, age 20", lambda **_: "Sure! River Rafting is Rs 900 per person."),
             "error": ("rafting price?", lambda **_: ValueError("boom")),
             "busy": ("rafting price?", lambda **_: _env.ApiError(503, "UNAVAILABLE")),
         }

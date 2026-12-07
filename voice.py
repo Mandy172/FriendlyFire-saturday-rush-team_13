@@ -17,17 +17,22 @@ How it plugs into pages/chat.py:
     spoken = voice.listen(chat.MODELS[0], you=first_name, bot=..., mask=shown)   # above the chat messages
     voice.say(shown(reply))                                                       # after the reply is saved
 """
+from __future__ import annotations
+
 import base64
 import os
 import re
-import sys
 from io import BytesIO
 from time import sleep
+from typing import Any, Callable
 
 import streamlit as st
 import streamlit.components.v1 as components
 from google import genai
 from google.genai import types
+
+import config
+from logs import get_logger
 
 CONSENT = "Voice is sent to Gemini to be turned into text and is not stored. Record only with the speaker's consent."
 NO_SPEECH_NOTE = "I didn't catch any words. Tap the mic and try again, or type your message below."
@@ -46,13 +51,17 @@ TRANSCRIBE_PROMPT = (
 )
 
 
-def _log(text):
-    print(f"[voice] {text}", file=sys.stderr, flush=True)
+_logger = get_logger("voice")
 
 
-def transcribe(audio_bytes, model, mime_type="audio/wav"):
+def _log(text: str) -> None:
+    """Server log only (structured, secrets and phone numbers removed)."""
+    _logger.warning(text)
+
+
+def transcribe(audio_bytes: bytes, model: str, mime_type: str = "audio/wav") -> str:
     """Return the spoken words as text, or "" if nothing was heard. Raises if Gemini keeps failing."""
-    client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+    client = genai.Client(api_key=config.require_secret("GEMINI_API_KEY"))
     contents = [types.Part.from_bytes(data=audio_bytes, mime_type=mime_type), TRANSCRIBE_PROMPT]
     last_error = None
     for wait in (0, 3, 6):  # retry only on rate limit (429) or busy (503)
@@ -86,10 +95,7 @@ def _state():
 def _redact(error):
     """Error text for the server log, with the API key removed in case a library ever includes it."""
     text = f"{type(error).__name__}: {error}"[:300]
-    try:
-        key = st.secrets["GEMINI_API_KEY"]
-    except Exception:
-        key = ""
+    key = config.secret("GEMINI_API_KEY") or ""
     return text.replace(key, "***") if key else text
 
 
@@ -118,7 +124,8 @@ def _hear(value, model):
     return (text, "") if text else ("", NO_SPEECH_NOTE)
 
 
-def listen(model, container=None, you="You", bot="Assistant", mask=None):
+def listen(model: str, container: Any = None, you: str = "You", bot: str = "Assistant",
+           mask: Callable[[str], str] | None = None) -> str | None:
     """Show the call panel. Return the transcript of a new recording once, otherwise None.
 
     Call it at the same place on every run, above the chat messages. Pass a container to place it elsewhere.
@@ -154,7 +161,7 @@ def listen(model, container=None, you="You", bot="Assistant", mask=None):
 # The panel sits at the top of the chat. On wide, tall screens it stays in view while the chat scrolls;
 # elsewhere the panel scrolls itself into view when the assistant starts speaking.
 PANEL_CSS = """
-.stApp .st-key-voice-call { background: #FEF4DB; }
+.stApp .st-key-voice-call { background: #FCF3DD; }  /* ui.CREAM */
 @media (min-width: 641px) and (min-height: 900px) {
   .stApp .st-key-voice-call { position: sticky; top: 0; z-index: 50; padding-top: .4rem; }
 }
@@ -173,7 +180,7 @@ def _plain_text(text):
     return text
 
 
-def say(text):
+def say(text: str) -> None:
     """Speak the reply to a spoken message. Typed messages get no voice. Never raises."""
     state = _state()
     rec_id = state["awaiting"]

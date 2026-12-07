@@ -36,7 +36,9 @@
     slow: "Sorry, that took too long. Please try again, or type your message below.",
     blocked: "Your browser blocked the sound. Tap “Play the reply”, or read it here.",
     listening: "Listening… I'll send it when you pause, or tap to send.",
-    starting: "Starting the mic… (tap again to cancel)",
+    starting: "Your browser may ask to use your microphone: choose Allow. (Tap the button again to cancel.)",
+    permission: "The first time, your browser asks to use your microphone. Choose Allow to talk.",
+    blocked_mic: "Microphone access is blocked. To talk, allow the microphone for this site in your browser's address bar, then tap the mic again. You can also type your message below.",
     micSlow: "The microphone didn't start. Please try again, or type your message below.",
   };
 
@@ -104,7 +106,12 @@
   function setPhase(next) {
     phase = next;
     el.call.dataset.phase = next;
-    el.pill.textContent = { idle: "Ready", starting: "Listening", listening: "Listening", thinking: "Thinking", speaking: "Speaking" }[next];
+    el.pill.textContent = { idle: el.call.dataset.mic === "blocked" ? "Mic blocked" : "Ready", starting: "Asking for mic",
+      listening: "Recording", thinking: "Thinking", speaking: "Speaking" }[next];
+    // Screen readers: the button says what it will do, and whether recording is on.
+    el.mic.setAttribute("aria-pressed", next === "listening" ? "true" : "false");
+    el.mic.setAttribute("aria-label", next === "listening" ? "Stop recording and send" : next === "starting"
+      ? "Cancel starting the microphone" : next === "thinking" ? "Thinking, please wait" : "Start recording your voice");
     el.you.classList.toggle("live", next === "listening");
     el.bot.classList.toggle("live", next === "speaking");
     el.bot.classList.toggle("thinking", next === "thinking");
@@ -155,8 +162,10 @@
   // ---------- recording ----------
   function micError(e) {
     const name = e && e.name;
-    if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError")
-      return "Microphone access is blocked. Allow the mic for this site in your browser, or type your message below.";
+    if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") {
+      el.call.dataset.mic = "blocked";
+      return TEXT.blocked_mic;
+    }
     if (name === "NotFoundError" || name === "DevicesNotFoundError" || name === "OverconstrainedError")
       return "No microphone was found. You can type your message below.";
     if (name === "NotReadableError")
@@ -213,6 +222,7 @@
     proc.connect(mute);
     r.maxTimer = setTimeout(() => stopListening("max"), MAX_MS);
     rec = r;
+    delete el.call.dataset.mic;
     setPhase("listening");
     setStatus(TEXT.listening);
     placeholder(el.heard, "Listening…");
@@ -484,6 +494,19 @@
   showHeard("");
   showReplyText("");
   if (!supported) setStatus(TEXT.unsupported, "warn");
+  // Say up front what will happen (or that the mic is already blocked), before the first tap.
+  else if (navigator.permissions && navigator.permissions.query) {
+    navigator.permissions.query({ name: "microphone" }).then((p) => {
+      const show = () => {
+        if (phase !== "idle") return;
+        if (p.state === "denied") { el.call.dataset.mic = "blocked"; setPhase("idle"); setStatus(TEXT.blocked_mic, "warn"); }
+        else if (p.state === "prompt") { delete el.call.dataset.mic; setPhase("idle"); setStatus(TEXT.permission); }
+        else { delete el.call.dataset.mic; setPhase("idle"); setStatus(""); }
+      };
+      show();
+      p.onchange = show;
+    }, () => {});
+  }
   post("streamlit:componentReady", { apiVersion: 1 });
   syncHeight();
 })();

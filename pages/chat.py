@@ -1,8 +1,10 @@
 """Customer chat. The customer is already logged in: name and phone come from session state, never from the bot."""
-import streamlit as st
-import streamlit.components.v1 as components
+from __future__ import annotations
 
 import re
+
+import streamlit as st
+import streamlit.components.v1 as components
 
 import chat_logic as chat
 import db
@@ -22,16 +24,15 @@ OPERATOR = chat.DATA["operator"]
 customer = {"name": st.session_state["name"], "phone": st.session_state["phone"]}
 first_name = customer["name"].split()[0]
 
-st.title(ui.accent(ui.display_name(OPERATOR["name"])), anchor=False)
-# Same badge style as the concept pill elsewhere, with the fuller note for customers.
-ui.pills(ui.pill("Concept · No payments are taken · All data is made up", "concept"))
-st.caption(OPERATOR["location"])
+# Header: operator name, a small concept badge and a one-line tagline (made-up data, no payments).
+TAGLINE = f"{tone_dial.BRAND_LINE[:1].upper()}{tone_dial.BRAND_LINE[1:]} · {OPERATOR['location']} · Made-up demo data, no payments"
+st.html(ui.header_html(OPERATOR["name"], TAGLINE))
 
 # ---------- tone dial (TONE_MODE) ----------
 TONE_LABELS = {"Auto": "auto", "Straight answers": "plain", "Make it fun": "fun"}
 
 
-def tone_picked():
+def tone_picked() -> None:
     """Saved only for an explicit pick of Straight answers or Make it fun. Auto saves nothing."""
     value = TONE_LABELS.get(st.session_state.get("tone_toggle") or "Auto")
     if value in db.TONE_PREFS:
@@ -39,7 +40,8 @@ def tone_picked():
         st.session_state.saved_tone = value
 
 
-def current_toggle():
+def current_toggle() -> str:
+    """The tone the customer picked in the segmented control (auto, plain or fun)."""
     return TONE_LABELS.get(st.session_state.get("tone_toggle") or "Auto", "auto")
 
 
@@ -47,17 +49,17 @@ if "messages" not in st.session_state:
     st.session_state.messages = []  # each item: {"role": "user" | "assistant", "content": str}
 
 
-def customer_texts():
+def customer_texts() -> list[str]:
     """The customer's own messages for the model-side logic (Squad Story requests are left out)."""
     return [m["content"] for m in chat.model_history(st.session_state.messages) if m["role"] == "user"]
 
 
-def current_story_source():
+def current_story_source() -> dict | None:
     """Newest holding / owner-confirmed enquiry for this phone, else the last plan stored for this chat. Read only."""
     return chat.story_source(customer["phone"], st.session_state.get("story_plan"), customer_texts())
 
 
-def add_story_turn(index_offset=0):
+def add_story_turn(index_offset: int = 0) -> dict:
     """Answer a Squad Story request in code: no model call, no hold, no database write. The answer is saved in the
     chat (marked local, so it is never sent to the model) and the viewer opens under it."""
     text, plan = chat.story_reply(current_story_source())
@@ -68,7 +70,8 @@ def add_story_turn(index_offset=0):
     return message
 
 
-def open_story_from_button():
+def open_story_from_button() -> None:
+    """The persistent Squad Story button: add a story turn for the current plan or booking."""
     st.session_state.messages.append(add_story_turn())
 
 
@@ -95,7 +98,7 @@ if chat.TONE_MODE or chat.SQUAD_STORY:
 PHONE_RE = re.compile(r"(?:\+91[\s-]*|\b0)?" + r"[\s-]*".join(customer["phone"]) + r"\b")
 
 
-def shown(text):
+def shown(text: str) -> str:
     """Display only: the customer's number appears as 98XXXXX210. The stored chat and the model keep the full text."""
     return PHONE_RE.sub(db.mask_phone(customer["phone"]), text or "")
 
@@ -103,7 +106,7 @@ def shown(text):
 SUGGESTIONS = ("What can I book this weekend?", "Is it safe for my kid?", "I want to change my booking")
 
 
-def greeting():
+def greeting() -> str:
     """Written in code (no model call). Returning customers hear their last request; first name only."""
     record = db.get_customer(customer["phone"]) if st.session_state.get("returning") else None
     if record and record.get("last_activity"):
@@ -134,13 +137,15 @@ with st.chat_message("assistant"):
 # ---------- extras under a reply: punchline, meme card, Squad Story (code only) ----------
 
 @st.cache_data(show_spinner=False, max_entries=16)
-def meme_png(situation):
+def meme_png(situation: str) -> bytes | None:
+    """The meme card PNG for this situation (cached per situation), or None."""
     return story.render_meme_card(situation)
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
-def story_assets(activity_ids, people, date, time, held, budget, squad, mode, punchline, shuffle, broke, fonts,
-                 status=None):
+def story_assets(activity_ids: tuple, people: int, date: str | None, time: str | None, held: int, budget: int | None,
+                 squad: str, mode: str, punchline: str | None, shuffle: int, broke: bool, fonts: tuple,
+                 status: str | None = None) -> tuple[dict, dict, dict, bytes]:
     """Meters, anthem, Squad Card PNG and the story HTML, cached by the plan's values, the squad name and the
     shuffle count (fonts: which font files exist, so adding one refreshes the card)."""
     plan = story.build_plan(list(activity_ids), people, date, time, held, budget, status=status)
@@ -150,7 +155,7 @@ def story_assets(activity_ids, people, date, time, held, budget, squad, mode, pu
     return plan, meters, anthem, card
 
 
-def show_story(doc):
+def show_story(doc: str) -> None:
     """The self-contained story HTML in a same-origin iframe. The card sizes itself from the app's viewport
     (min(78vh, 760px) tall, full width under 600px) and the iframe follows its content, so nothing is clipped and
     there is no inner scrollbar. st.components.v1.html (deprecated in Streamlit 1.68) is the fallback for older
@@ -161,13 +166,15 @@ def show_story(doc):
         components.html(doc, height=story.story_iframe_height())
 
 
-def shuffle_anthem():
+def shuffle_anthem() -> None:
+    """Pick the next anthem and reopen the story on the anthem page."""
     viewer = st.session_state.story
     viewer["shuffle"] = viewer.get("shuffle", 0) + 1
     viewer["page"] = 4  # reopen the story on the anthem page
 
 
-def story_viewer(message, index):
+def story_viewer(message: dict, index: int) -> None:
+    """The Squad Story under a reply: squad name, the story frame, Shuffle and Close."""
     raw = message["plan"]
     if not raw.get("people"):  # group size not known: ask, never invent it
         st.markdown(chat.STORY_ASK_GROUP)
@@ -197,8 +204,33 @@ def story_viewer(message, index):
                 st.rerun()
 
 
-def render_extras(message, index):
+def show_reply(text: str) -> None:
+    """An assistant reply. The busy (rate-limited) and error messages show as a notice; everything else as markdown."""
+    if text == chat.BUSY_MESSAGE:
+        title, _, rest = chat.BUSY_MESSAGE.partition(": ")
+        st.html(ui.notice_html("busy", title + ".", rest[:1].upper() + rest[1:]))
+    elif text == chat.ERROR_MESSAGE:
+        st.html(ui.notice_html("error", "Something went wrong.", chat.ERROR_MESSAGE))
+    else:
+        st.markdown(shown(text))
+
+
+def booking_card(raw: dict) -> None:
+    """The card under a reply that held places: numbers recomputed from resort.json, never taken from the model."""
+    plan = story.build_plan(raw["activity_ids"], raw.get("people") or raw["held"], raw.get("date"), raw.get("time"),
+                            raw["held"], raw.get("budget"), status=raw.get("status"))
+    if plan is None:
+        return
+    weekday = chat.date_info(plan["date"])["weekday"] if plan.get("date") else None
+    st.html(ui.booking_card_html(plan, weekday))
+
+
+def render_extras(message: dict, index: int) -> None:
     """Shown under an assistant reply. Nothing here is sent to the model or stored as what the bot said."""
+    if message.get("slots"):
+        st.html(ui.slot_cards_html(message["slots"]))
+    if message.get("plan") and message["plan"].get("held"):
+        booking_card(message["plan"])
     if message.get("punchline"):
         st.markdown(f"*{message['punchline']}*")
     if message.get("meme"):
@@ -216,11 +248,14 @@ def render_extras(message, index):
 
 for index, message in enumerate(st.session_state.messages):
     with st.chat_message(message["role"]):
-        st.markdown(shown(message["content"]))
+        if message["role"] == "assistant":
+            show_reply(message["content"])
+        else:
+            st.markdown(shown(message["content"]))
         if message["role"] == "assistant":
             render_extras(message, index)
 
-def fun_allowed():
+def fun_allowed() -> bool:
     """Fun extras (Surprise me, the quiz, the brand line) only when the customer has not picked Straight answers and
     the humour gate was open on the latest reply (closed on safety, health, refunds, payments, owner hand-offs and
     errors). A new chat counts as open."""
@@ -230,17 +265,32 @@ def fun_allowed():
     return not replies or replies[-1].get("gate_open", False)
 
 
-def start_quiz():
+def start_quiz() -> None:
+    """Open the for-fun squad quiz."""
     st.session_state.quiz = {"answers": []}
 
 
-def answer_quiz(pick):
+def answer_quiz(pick: int) -> None:
+    """Record one quiz answer (the option's index)."""
     st.session_state.quiz["answers"].append(pick)
 
 
-def close_quiz():
+def close_quiz() -> None:
+    """Close the quiz without a result."""
     st.session_state.pop("quiz", None)
 
+
+def serious_topic() -> bool:
+    """The latest reply was about safety, health, refunds, payments or other serious topics (humour gate closed for
+    the topic), said no on the rules, or went to the owner: no quick-reply chips at all under it."""
+    replies = [m for m in st.session_state.messages if m["role"] == "assistant" and not m.get("local")]
+    reason = (replies[-1].get("gate_reason") or "") if replies else ""
+    return reason.endswith(" topic") or reason in ("rules said no", "sent to the owner")
+
+
+if not st.session_state.messages:
+    # Friendly empty state under the greeting (shown only; not sent to the model).
+    st.html(ui.empty_state_html([a["name"] for a in chat.DATA["activities"]]))
 
 suggested = None
 suggestions = st.empty()
@@ -271,7 +321,7 @@ if chat.TONE_MODE:
                             suggested = tone_dial.quiz_plan_message(result)
                             close_quiz()
                         st.button("Close", key="quiz-close", on_click=close_quiz)
-        else:
+        elif not serious_topic():
             chips = tone_dial.CHIPS + (tone_dial.FUN_CHIPS if fun_ok else ())
             with st.container(horizontal=True, key="chip-row"):
                 for i, (label, message) in enumerate(chips):
@@ -282,7 +332,7 @@ if chat.TONE_MODE:
 elif not st.session_state.messages:
     # Empty chat: suggestion buttons that send their text as the customer's message.
     with suggestions.container(key="suggestions"):
-        for col, text in zip(st.columns(len(SUGGESTIONS)), SUGGESTIONS):
+        for col, text in zip(st.columns(len(SUGGESTIONS)), SUGGESTIONS, strict=False):
             if col.button(text, key=f"suggest-{SUGGESTIONS.index(text)}", width="stretch"):
                 suggested = text
 typed = st.chat_input(f"Ask {ui.display_name(OPERATOR['name'])} about activities, dates and prices...")
@@ -325,19 +375,26 @@ if prompt := (typed or suggested or spoken):
 
         with st.chat_message("assistant"):
             try:
-                with st.spinner("Thinking..."):
+                typing = st.empty()
+                typing.html(ui.TYPING_HTML)  # typing indicator while Gemini replies
+                try:
                     if chat.TONE_MODE or chat.SQUAD_STORY:
                         details = chat.get_reply_details(st.session_state.messages, customer=customer, tone=tone_now)
                     else:
                         details = {"reply": chat.get_reply(st.session_state.messages, customer=customer)}
+                finally:
+                    typing.empty()
             except Exception as e:  # last resort: never crash, never show raw errors to the customer
                 chat._log(f"Unexpected chat error: {type(e).__name__}: {e}")
                 details = {"reply": chat.ERROR_MESSAGE}
             reply = details["reply"]
-            st.markdown(shown(reply))
+            show_reply(reply)
             message = {"role": "assistant", "content": reply}
             if chat.TONE_MODE:
                 message["gate_open"] = details.get("gate_reason") == "ok"  # drives the fun chips and the quiz
+                message["gate_reason"] = details.get("gate_reason")  # serious topics hide every chip
+            if details.get("slots"):
+                message["slots"] = details["slots"]  # slot cards from check_slots
             if details.get("punchline"):
                 message["punchline"] = details["punchline"]
             if details.get("meme_situation"):
