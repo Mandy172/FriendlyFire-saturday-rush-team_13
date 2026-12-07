@@ -15,6 +15,7 @@ from google.genai import types
 
 import db
 import tone as tone_dial
+from enquiry.coming import who_is_coming_reply
 from enquiry.data import (  # noqa: F401
     DATA,
     DATA_PATH,
@@ -44,6 +45,7 @@ from enquiry.facts import (  # noqa: F401
     _activities_in,
     added_people,
     age_like_numbers,
+    answered_coming_too,
     budget_from_messages,
     chat_facts,
     facts_from_message,
@@ -260,7 +262,7 @@ def _code_checks(customer_messages, turn):
         return []
     latest = customer_messages[-1]
     named = _activities_in(latest)
-    if not (named or any(facts_from_message(latest))):
+    if not (named or any(facts_from_message(latest)) or answered_coming_too(customer_messages)):
         return []  # nothing about people or activities in this message: no new check
     ages, weights, size = chat_facts(customer_messages)
     if not ages and not weights:
@@ -372,6 +374,14 @@ def get_reply_details(history: list[dict], client: Any = None, sleep: Callable[[
     history = model_history(history)  # Squad Story turns are answered in code and never sent to the model
     counter = RequestCounter()
     turn = TurnLog()
+    in_code = who_is_coming_reply([m["content"] for m in history if m["role"] == "user"],
+                                  lambda messages: _code_checks(messages, turn))
+    if in_code:  # answered in code before any model call, so nothing can be held on the wrong group this turn
+        _log(f"model requests this turn: 0 ({in_code[1]})")
+        out = _extras(in_code[0], turn, history, tone, is_error=False, guard_reason=in_code[1])
+        out.update(punchline=None, meme_situation=None, humour_allowed=False, slots=[], plan=None,
+                   gate_reason=in_code[1])  # no jokes, memes or chips on a safety question or a No
+        return out
     response = None
     failed = False
     try:
@@ -446,8 +456,9 @@ def _extras(reply, turn, history, tone, is_error, guard_reason):
                                       used_memes=tone.get("used_memes", ()))
         out["punchline"] = extra["punchline"]
         out["meme_situation"] = situation if extra["meme"] else None
-    # Slot cards: availability facts, never shown on an error, a refusal or an owner hand-off.
-    if not is_error and not rules_no and not turn.owner_bound:
+    # Slot cards: availability facts, never shown on an error, a refusal or an owner hand-off, nor after places were
+    # held this turn (the booking card shows the hold; cards from before the hold would show stale places left).
+    if not is_error and not rules_no and not turn.owner_bound and not turn.held:
         out["slots"] = slot_cards(turn)
     # A plan card is never offered on a refusal, an owner hand-off, a guard rewrite or an error.
     if SQUAD_STORY and not is_error and not rules_no and not turn.owner_bound and not guard_reason:
