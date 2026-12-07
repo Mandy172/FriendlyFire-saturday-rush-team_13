@@ -1,6 +1,6 @@
 # Audit
 
-Branch `polish`, created from `main` at `bfa0c8f` (tagged `hackathon-final`). Audited 7 December 2026. Nothing was fixed; this is a list.
+A snapshot taken on 7 December 2026 at the start of the `polish` branch (from `bfa0c8f`, tagged `hackathon-final`). It lists what was found then; file names, line numbers and the test count below are from that snapshot. Since then the large files were split into packages (`enquiry/`, `db/`, `ui/`, `squad/`) and the suite has grown to 229 tests.
 
 Baseline: **143 tests, all passing** (`venv/bin/python -m unittest discover -s tests -t .`, mocked model).
 

@@ -24,6 +24,7 @@ from enquiry.data import (  # noqa: F401
     _unknown_activity,
     date_info,
     load_data,
+    refresh_dates,
 )
 from enquiry.facts import (  # noqa: F401
     _NOT_AGE,
@@ -371,6 +372,7 @@ def get_reply_details(history: list[dict], client: Any = None, sleep: Callable[[
     customer: {"name", "phone"} of the logged-in customer (from session state). Their saved record is looked up
     here, in code, so the prompt already has their last request, and every tool uses this phone and name.
     Logs "model requests this turn: N" to the terminal for every customer message."""
+    refresh_dates()  # rolling slot dates: keep the shared DATA current on a long-running server
     history = model_history(history)  # Squad Story turns are answered in code and never sent to the model
     counter = RequestCounter()
     turn = TurnLog()

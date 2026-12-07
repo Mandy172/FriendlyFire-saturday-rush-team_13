@@ -29,6 +29,10 @@ os.environ.setdefault("STREAMLIT_LOGGER_LEVEL", "error")
 
 TMP = Path(tempfile.mkdtemp(prefix="pawna-tests-"))
 
+# A fixed "today" for every test (enquiry/rolling.py): the sample slots in data/resort.json are on Saturday 12 and
+# Sunday 13 December 2026, so on this day they are not shifted and every test sees the dates in the file.
+os.environ["PAWNA_TODAY"] = "2026-12-07"
+
 # Tests never read the real .streamlit/secrets.toml or real keys from the environment: Streamlit is pointed at an
 # empty, non-existent secrets file, and the two secret variables are removed for the test run.
 from streamlit import config as _st_config  # noqa: E402
@@ -36,6 +40,16 @@ from streamlit import config as _st_config  # noqa: E402
 _st_config.set_option("secrets.files", [str(TMP / "no-secrets.toml")])
 for _name in ("GEMINI_API_KEY", "OWNER_PASSWORD"):
     os.environ.pop(_name, None)
+
+# Streamlit outside `streamlit run` warns "missing ScriptRunContext" and "No runtime found" on every cached call.
+# Streamlit sets each of its loggers' level when it creates it, so set the global level (it also applies to loggers
+# created later, e.g. by AppTest) and the three named loggers directly.
+from streamlit import logger as _st_logger  # noqa: E402
+
+_st_logger.set_log_level("error")
+for _name in ("streamlit.runtime", "streamlit.runtime.scriptrunner_utils", "streamlit.runtime.caching",
+              "streamlit.runtime.scriptrunner_utils.script_run_context", "streamlit.runtime.caching.cache_data_api"):
+    _st_logger.get_logger(_name).setLevel(logging.ERROR)
 
 import db  # noqa: E402
 
@@ -45,6 +59,7 @@ with contextlib.redirect_stderr(io.StringIO()):
     import chat_logic as chat  # noqa: E402  (runs db.init_db() on the temp file)
 
 chat._log = lambda text: None  # keep test output clean
+
 
 PHONE = "9876543210"
 CUSTOMER = {"name": "Asha Verma", "phone": PHONE}

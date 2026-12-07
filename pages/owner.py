@@ -5,7 +5,6 @@ lives in owner_view.py."""
 from __future__ import annotations
 
 import html
-import json
 from datetime import date as _date
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +15,7 @@ import streamlit as st
 import db
 import owner_view as view
 import ui
+from enquiry import rolling
 from logs import get_logger
 
 st.set_page_config(page_title="Owner dashboard · Pawna Lake Adventures (concept)", page_icon="assets/favicon.png",
@@ -28,7 +28,7 @@ if st.session_state.get("role") != "owner":
     st.error("Owner login required.")
     st.stop()
 
-DATA_PATH = Path(__file__).parent.parent / "data" / "resort.json"  # read only
+DATA_PATH = Path(__file__).parent.parent / "data" / "resort.json"  # read only; slot dates roll (enquiry/rolling.py)
 
 
 _logger = get_logger("owner")
@@ -40,10 +40,14 @@ def log(text: str) -> None:
 
 
 @st.cache_data(show_spinner=False)
+def _load_for(day: str) -> dict:
+    """The operator data with slot dates rolled for this day (read only, cached per day)."""
+    return rolling.read_operator_data(DATA_PATH, _date.fromisoformat(day))
+
+
 def load_data() -> dict:
-    """The operator data (read only, cached)."""
-    with open(DATA_PATH, encoding="utf-8") as f:
-        return json.load(f)
+    """The operator data (read only), with the same rolling slot dates as the chat."""
+    return _load_for(rolling.today().isoformat())
 
 
 def activity_names() -> dict[str, str]:

@@ -1,18 +1,18 @@
-"""Operator data (data/resort.json, read only, cached) and date helpers."""
+"""Operator data (data/resort.json, read only, cached, with rolling slot dates) and date helpers."""
 from __future__ import annotations
 
-import json
-from datetime import date, datetime
+from datetime import date
 
 import streamlit as st
 
 import config
 import db
+from enquiry import rolling
 
 
 def _today():
-    """The single source of 'today' for the prompt and all date labels (tests can replace it)."""
-    return datetime.now().date()
+    """The single source of 'today' for the prompt and all date labels (PAWNA_TODAY in tests and demos)."""
+    return rolling.today()
 
 
 
@@ -38,15 +38,29 @@ DATA_PATH = config.DATA_PATH
 
 
 
-@st.cache_data
+@st.cache_data(show_spinner=False)
+def _load_for(day: str, path: str) -> dict:
+    """The operator data with slot dates rolled for this day (cached per day, so it rolls on by itself)."""
+    return rolling.read_operator_data(path, date.fromisoformat(day))
+
+
 def load_data() -> dict:
-    """The operator data from data/resort.json (read only, cached by Streamlit)."""
-    with open(DATA_PATH, encoding="utf-8") as f:
-        return json.load(f)
+    """The operator data from data/resort.json (read only), with rolling slot dates: the earliest slot is the next
+    upcoming Saturday or later, and the weekly pattern is unchanged (enquiry/rolling.py)."""
+    return _load_for(_today().isoformat(), str(DATA_PATH))
 
 
 
 DATA = load_data()
+
+
+def refresh_dates() -> None:
+    """Bring DATA's slot dates up to today, in place (every module shares this one DATA object). Called at the start
+    of each chat turn, so a server that runs for days keeps offering upcoming slots. Only dates change."""
+    fresh = load_data()
+    for activity, new in zip(DATA["activities"], fresh["activities"], strict=False):
+        for slot, new_slot in zip(activity.get("slots", []), new.get("slots", []), strict=False):
+            slot["date"] = new_slot["date"]
 
 
 

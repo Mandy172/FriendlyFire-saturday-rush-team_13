@@ -1,4 +1,4 @@
-"""Squad Story: a priced plan as five 1080x1920 story slides, plus the tone dial's meme cards. Drawn in code with
+"""Squad Story: a priced plan as six 1080x1920 story slides, plus the tone dial's meme cards. Drawn in code with
 Pillow. No AI calls, no images from the internet. Prices and totals come from data/resort.json, never from the model.
 
 Optional photos: assets/photos/<activity_id>.jpg replaces the illustrated backdrop. It is re-encoded through Pillow

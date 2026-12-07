@@ -6,13 +6,12 @@ cards have something to show after a database reset.
     python scripts/seed_demo.py --db /tmp/demo.db
 
 The slots themselves (activities, dates, times, capacity, booked) live in data/resort.json, which this script only
-reads. It adds holds and owner confirmations on those slots through the app's own db functions, never raw SQL, so
+reads. Slot dates roll forward like the app's (enquiry/rolling.py), and the sample dates move with them. It adds holds and owner confirmations on those slots through the app's own db functions, never raw SQL, so
 every hold respects capacity. Everyone here is made up: concept names and 10-digit demo numbers, no payments.
 """
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -21,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
 import db  # noqa: E402
+from enquiry import rolling  # noqa: E402
 
 # (name, phone, activity, date, time, ages, weights, status, request)
 SAMPLES = [
@@ -34,8 +34,8 @@ SAMPLES = [
 
 
 def load_data() -> dict:
-    """The operator data (read only)."""
-    return json.loads(config.DATA_PATH.read_text(encoding="utf-8"))
+    """The operator data (read only), with the same rolling slot dates as the app."""
+    return rolling.read_operator_data(config.DATA_PATH)
 
 
 def find_slot(activity_id: str, date: str, time: str | None) -> dict | None:
@@ -61,7 +61,9 @@ def seed(db_path: Path | None = None, reset: bool = False) -> dict[str, int]:
     if db.list_enquiries():
         raise RuntimeError(f"{db.DB_PATH} already has enquiries. Use --reset to start from an empty database.")
     names = {a["id"]: a["name"] for a in load_data()["activities"]}
+    shift = rolling.data_shift(rolling.read_raw(config.DATA_PATH))  # the sample dates move with the slots
     for name, phone, activity, date, time, ages, weights, status, request in SAMPLES:
+        date = rolling.shift_date(date, shift)
         size = len(ages) or None
         slot = find_slot(activity, date, time) if date else None
         hold = 0

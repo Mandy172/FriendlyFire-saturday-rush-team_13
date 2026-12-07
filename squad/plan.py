@@ -8,6 +8,8 @@ from datetime import date as _date
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from enquiry import rolling
+
 ROOT = Path(__file__).resolve().parent.parent  # the repo root (this file is in squad/)
 
 
@@ -93,8 +95,8 @@ def _load(path):
 
 
 def resort() -> dict:
-    """The operator data (data/resort.json)."""
-    return _load(RESORT_PATH)
+    """The operator data (data/resort.json), with the same rolling slot dates as the chat (enquiry/rolling.py)."""
+    return rolling.roll_dates(_load(RESORT_PATH))
 
 
 
