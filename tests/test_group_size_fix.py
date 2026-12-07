@@ -3,9 +3,9 @@ age 20 as group_size). Groups of 10+ still go to the owner; 9 or fewer do not. A
 chat. Mocked model only."""
 import unittest
 
+import tone
 from tests import _env
 from tests._env import CUSTOMER, PHONE, chat, db, history
-import tone
 
 FIVE = "we're 5 friends, all around 20, want to do rafting and camping together"
 
@@ -84,7 +84,7 @@ class GroupSize(unittest.TestCase):
                             (["we're 5, and 7 more friends are joining, 12 total, all adults"], 12),
                             (["group of 15 for camping, everyone around 20"], 15)):
             with self.subTest(texts):
-                def script(tools, **_):
+                def script(tools, size=size, **_):
                     script.r = tools["check_rules"](activity_id="camping", ages=[], group_size=size)
                     return script.r["verdict_text"]
                 self.ask(texts, script)

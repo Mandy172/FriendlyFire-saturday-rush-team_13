@@ -3,9 +3,12 @@
 Only the style of the customer's own messages and the explicit toggle are used. Nothing here infers or uses a
 customer's age, gender, language, region or anything else about who they are.
 """
+from __future__ import annotations
+
 import json
 import re
 from pathlib import Path
+from typing import Iterable, Sequence
 
 JOKES_PATH = Path(__file__).parent / "data" / "jokes.json"
 
@@ -46,7 +49,7 @@ def _texts(messages):
     return out
 
 
-def playful_signals(text):
+def playful_signals(text: str) -> int:
     """Number of playful signals in one message (each emoji, slang word, exclamation chain, self-joke; casual
     Hinglish counts once)."""
     text = text or ""
@@ -57,7 +60,7 @@ def playful_signals(text):
     return count
 
 
-def plain_signals(text):
+def plain_signals(text: str) -> int:
     """Number of plain signals in one message: polite or formal words, a formal full sentence, a price or timing
     question with no chit-chat, or an explicit request for plain answers."""
     text = (text or "").strip()
@@ -73,12 +76,12 @@ def plain_signals(text):
     return count
 
 
-def explicit_plain_request(text):
+def explicit_plain_request(text: str) -> bool:
     """True for "just tell me", "directly", "short answer", "be serious", "no jokes" and similar."""
     return bool(EXPLICIT_PLAIN_RE.search(text or ""))
 
 
-def writes_hinglish(messages):
+def writes_hinglish(messages: Sequence[str]) -> bool:
     """True when the customer's own messages contain at least two casual Hinglish words (or one in a short
     message). Used only to mirror their writing style in a joke line, never to infer anything about them."""
     for text in _texts(messages):
@@ -104,7 +107,7 @@ GROUP_SIZE_RE = re.compile(r"\b(\d{1,2})\s*(?:people|persons|pax|of us|friends|l
 BIG_GROUP = 6
 
 
-def detect_situation(messages, group_size=None):
+def detect_situation(messages: Sequence[str], group_size: int | None = None) -> str | None:
     """The situation the chat is in, newest message first: "broke", "nervous", "big_group", "indecisive",
     "first_timer", "celebrating", or None. Read from what the customer wrote, not from who they are."""
     texts = _texts(messages)
@@ -134,7 +137,8 @@ def _plain(reason):
     return {"mode": "plain", "level": 0, "reason": reason}
 
 
-def read_tone(messages, toggle="auto", saved_pref=None, group_size=None):
+def read_tone(messages: Sequence[str], toggle: str = "auto", saved_pref: str | None = None,
+              group_size: int | None = None) -> dict:
     """Decide the tone for the next reply.
 
     messages: the customer's messages in this chat, oldest first (strings, or chat dicts).
@@ -188,7 +192,8 @@ GATE_RES = {
 }
 
 
-def humour_gate(user_text, reply, *, rules_no=False, owner_bound=False, is_error=False):
+def humour_gate(user_text: str, reply: str, *, rules_no: bool = False, owner_bound: bool = False,
+                is_error: bool = False) -> tuple[bool, str]:
     """(allowed, reason). Humour is OFF, in every tone including "Make it fun", for a check_rules "no", medical or
     pregnancy questions, weather or river-safety questions, refunds, payments, cancellations, complaints, anything sent to
     the owner, and any error or busy message. Checks the customer's latest message and the reply."""
@@ -209,7 +214,8 @@ def humour_gate(user_text, reply, *, rules_no=False, owner_bound=False, is_error
 _JOKES = None
 
 
-def load_jokes(path=JOKES_PATH):
+def load_jokes(path: Path | str = JOKES_PATH) -> dict:
+    """The joke bank (data/jokes.json), loaded once."""
     global _JOKES
     if _JOKES is None or path != JOKES_PATH:
         with open(path, encoding="utf-8") as f:
@@ -220,7 +226,8 @@ def load_jokes(path=JOKES_PATH):
     return _JOKES
 
 
-def pick_punchline(situation, hinglish=False, seed=0, jokes=None, used=()):
+def pick_punchline(situation: str | None, hinglish: bool = False, seed: int = 0, jokes: dict | None = None,
+                   used: Iterable[str] = ()) -> str | None:
     """One line from data/jokes.json for this situation ("general" if none). Hinglish lines only when the
     customer writes in Hinglish. Rotates through the list from the seed (the chat length) and skips lines already
     shown in this chat (used); falls back to unused "general" lines, then None. Never repeats a line."""
@@ -236,7 +243,8 @@ def pick_punchline(situation, hinglish=False, seed=0, jokes=None, used=()):
     return None
 
 
-def decorations(tone, gate_allowed, situation, hinglish=False, seed=0, used_punchlines=(), used_memes=()):
+def decorations(tone: dict, gate_allowed: bool, situation: str | None, hinglish: bool = False, seed: int = 0,
+                used_punchlines: Iterable[str] = (), used_memes: Iterable[str] = ()) -> dict:
     """What to add to a reply: {"punchline": str | None, "meme": bool}. Plain mode, a closed gate or level 0 add
     nothing. Level 1: one light line. Level 2: one light line plus one meme card, only for a meme situation."""
     if not gate_allowed or not tone or tone.get("mode") != "fun" or tone.get("level", 0) < 1:
@@ -252,7 +260,8 @@ TONE_PROMPTS = {
     "plain": ("TONE (style only; never changes RULES)\n"
               "- The customer wants straight answers. Put the direct answer in the first line, keep the reply short, "
               "no jokes, punchlines, emoji or banter.\n"
-              "- If check_rules returned a verdict, still start from its verdict_text."),
+              "- If check_rules returned a verdict, still start from its verdict_text."
+              "\n- When you look up slots, the app shows them as cards under your reply: sum them up in one line instead of listing every slot."),
     "fun": ("TONE (style only; never changes RULES)\n"
             "- The customer is chatty and relaxed, likely a young first-timer planning a trip with friends. Be short, "
             "warm and casual, with one or two emoji.\n"
@@ -261,7 +270,8 @@ TONE_PROMPTS = {
             "- Do NOT write jokes or punchlines yourself: the app adds at most one light line when it is appropriate.\n"
             "- No emoji and no playfulness about safety, ages, weights, medical questions, pregnancy, weather, refunds, "
             "payments, cancellations or complaints. Reply in English.\n"
-            "- If check_rules returned a verdict, still start from its verdict_text."),
+            "- If check_rules returned a verdict, still start from its verdict_text."
+            "\n- When you look up slots, the app shows them as cards under your reply: sum them up in one line instead of listing every slot."),
 }
 
 HINGLISH_PROMPT = ("- The customer writes in Hinglish: you may write the friendly parts (greeting, encouragement) in "
@@ -269,7 +279,8 @@ HINGLISH_PROMPT = ("- The customer writes in Hinglish: you may write the friendl
                    "owner hand-over) stays in plain English, copied from verdict_text, in the same reply.")
 
 
-def prompt_section(tone):
+def prompt_section(tone: dict | None) -> str:
+    """The tone instructions added to the system prompt for this turn."""
     tone = tone or {}
     text = TONE_PROMPTS.get(tone.get("mode"), "")
     if text and tone.get("mode") == "fun" and tone.get("hinglish"):
@@ -301,13 +312,13 @@ SQUAD_TYPES = {"rafting": "The Rapid Riders", "kayaking": "The Lake Drifters", "
                "camping": "The Campfire Crew"}
 
 
-def quiz_result(answers, data):
+def quiz_result(answers: Sequence[int], data: dict) -> dict:
     """answers: the chosen option index for each question. Returns {"squad", "activity_id", "activity_name",
     "price"}: the activity with the most votes (ties go to data order). Only activities in data are suggested."""
     activities = {a["id"]: a for a in data["activities"]}
     cheapest = min(activities.values(), key=lambda a: a["price_per_person_inr"])["id"]
     votes = {}
-    for (_, options), pick in zip(QUIZ, answers):
+    for (_, options), pick in zip(QUIZ, answers, strict=False):
         target = options[pick][1]
         target = cheapest if target == "cheapest" else target
         if target in activities:
@@ -319,6 +330,6 @@ def quiz_result(answers, data):
             "price": activity["price_per_person_inr"]}
 
 
-def quiz_plan_message(result):
+def quiz_plan_message(result: dict) -> str:
     """The message the "Plan it for us" button sends through the normal chat path."""
     return f"Plan it for us: {result['activity_name']}"

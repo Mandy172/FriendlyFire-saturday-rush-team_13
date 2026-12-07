@@ -1,10 +1,8 @@
 """TONE_MODE and SQUAD_STORY off: the same replies, prompts and database writes as the committed chat_logic.py
 (git HEAD), for the same scripted conversations. Also the chat page with both flags off."""
 import importlib.util
-import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,7 +70,8 @@ class FlagsOffMatchesHead(unittest.TestCase):
             prompts.append(kw["config"].system_instruction)
             return script(**kw)
         reply = module.get_reply(hist, client=_env.fake_client(recording), sleep=lambda s: None, customer=CUSTOMER)
-        rows = [{k: v for k, v in r.items() if k != "created_at"} for r in db.list_enquiries()]
+        # ages / weights are display-only columns filled for the owner's cards (same with the flags on or off).
+        rows = [{k: v for k, v in r.items() if k not in ("created_at", "ages", "weights")} for r in db.list_enquiries()]
         return reply, prompts, rows
 
     def test_same_replies_prompts_and_rows(self):

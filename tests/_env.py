@@ -14,11 +14,31 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 logging.getLogger("streamlit").setLevel(logging.ERROR)
+logging.getLogger("pawna").setLevel(logging.CRITICAL)  # the app's own logs (logs.py): quiet in tests
+
+
+class _OfflineGTTS:
+    """Tests never reach the network: text-to-speech fails as it would offline (voice.say handles that)."""
+
+    def __init__(self, *args, **kwargs):
+        raise ConnectionError("text-to-speech is offline in tests")
+
+
+sys.modules["gtts"] = pytypes.SimpleNamespace(gTTS=_OfflineGTTS)
 os.environ.setdefault("STREAMLIT_LOGGER_LEVEL", "error")
+
+TMP = Path(tempfile.mkdtemp(prefix="pawna-tests-"))
+
+# Tests never read the real .streamlit/secrets.toml or real keys from the environment: Streamlit is pointed at an
+# empty, non-existent secrets file, and the two secret variables are removed for the test run.
+from streamlit import config as _st_config  # noqa: E402
+
+_st_config.set_option("secrets.files", [str(TMP / "no-secrets.toml")])
+for _name in ("GEMINI_API_KEY", "OWNER_PASSWORD"):
+    os.environ.pop(_name, None)
 
 import db  # noqa: E402
 
-TMP = Path(tempfile.mkdtemp(prefix="pawna-tests-"))
 db.DB_PATH = TMP / "test.db"
 
 with contextlib.redirect_stderr(io.StringIO()):

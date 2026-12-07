@@ -3,9 +3,9 @@ import sqlite3
 import unittest
 from contextlib import closing
 
+import tone
 from tests import _env
 from tests._env import CUSTOMER, PHONE, chat, db, history
-import tone
 
 
 class ToneMemory(unittest.TestCase):

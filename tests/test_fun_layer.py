@@ -4,11 +4,11 @@ import inspect
 import re
 import unittest
 
+import tone
 from tests import _env
 from tests._env import CUSTOMER, PHONE, chat, db, history, reply_with
 from tests.test_flags_off import load_head_chat_logic
 from tests.test_story_access import db_dump
-import tone
 
 
 class Page(unittest.TestCase):
@@ -83,7 +83,7 @@ class Chips(Page):
 
 
 class HumourGateOnChipsAndQuiz(Page):
-    def test_fun_chips_hidden_on_gated_topics(self):
+    def test_chips_hidden_on_gated_topics(self):
         for text in ("I want a refund", "i have asthma, can i kayak?", "is it safe if it rains?",
                      "how do I pay, can I pay by card?"):
             with self.subTest(text):
@@ -95,7 +95,7 @@ class HumourGateOnChipsAndQuiz(Page):
                 self.assertNotIn("chip-quiz", keys)
                 self.assertNotIn("chip-3", keys)  # Surprise me
                 self.assertFalse(any(k.startswith("quiz-") for k in keys))  # an open quiz is closed
-                self.assertIn("chip-0", keys)  # plain chips stay
+                self.assertFalse(any(k.startswith("chip-") for k in keys))  # no chips at all on serious topics
 
     def test_fun_chips_hidden_in_straight_answers(self):
         keys = self.keys(self.app(toggle="Straight answers"))

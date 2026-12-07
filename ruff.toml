@@ -1,0 +1,25 @@
+# Lint settings (run: ruff check .). CI runs the same check on every push.
+line-length = 120
+target-version = "py311"
+extend-exclude = ["venv", "docs", "static", "voice_call"]
+
+[lint]
+# pycodestyle errors and warnings, pyflakes, import order, bugbear, pyupgrade (safe subset)
+select = ["E", "W", "F", "I", "B"]
+ignore = [
+  "E501",  # long lines: strings and prompts are kept readable instead of wrapped mid-sentence
+  "B008",  # function calls in defaults (Streamlit widgets) are intentional
+]
+
+[lint.per-file-ignores]
+# Facades re-export every name from the split packages.
+"chat_logic.py" = ["F401"]
+"db/__init__.py" = ["F401", "E402"]
+"ui/__init__.py" = ["F401", "E402"]
+"squad_story.py" = ["F401"]
+# Tests import _env first on purpose (temp database before the app modules).
+"tests/*" = ["E402"]
+
+[lint.isort]
+# tests/__init__.py imports tests/_env.py (temp database) before any test module, so import order is free.
+known-first-party = ["tests", "auth", "chat_logic", "config", "db", "enquiry", "logs", "owner_view", "squad", "squad_story", "tone", "ui", "voice"]

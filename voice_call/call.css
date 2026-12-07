@@ -1,10 +1,13 @@
+@font-face { font-family: 'Poppins'; font-weight: 400 600; font-display: swap; src: url('/app/static/fonts/Poppins-Medium.ttf') format('truetype'); }
+@font-face { font-family: 'Poppins'; font-weight: 700 900; font-display: swap; src: url('/app/static/fonts/Poppins-Bold.ttf') format('truetype'); }
 /* Call-style voice panel. Same palette, borders and pills as ui.py (no web fonts loaded here: no CDN). */
 :root {
-  --cream: #FEF4DB; --white: #FFFFFF; --ink: #131313; --red: #EA4839; --yellow: #F4B300;
-  --grey: #ECECEB; --bubble: #FFE9A8; --muted: #3d3d3d;
+  /* the design-system tokens from ui.py; --red is the text-safe red (white on it: 5.9) */
+  --cream: #FCF3DD; --white: #FFFFFF; --ink: #161311; --red: #A8442F; --yellow: #E5B94E;
+  --grey: #ECE6D8; --bubble: #F7E3B0; --muted: #4A4440;
   --av: 112px;
-  --body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --head: 'Poppins', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --body: 'Poppins', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --head: 'Poppins', system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -20,6 +23,12 @@ body { font-family: var(--body); color: var(--ink); padding: 2px 8px 10px 2px; }
   padding: .38rem .65rem; border: 2px solid var(--ink); border-radius: 999px; white-space: nowrap; background: var(--white); }
 .pill-concept { background: var(--yellow); }
 .call[data-phase="listening"] .pill-state { background: var(--red); color: var(--white); }
+/* Recording: a pulsing dot in the state pill, so it is obvious the mic is on (also shown as text: "Recording"). */
+.call[data-phase="listening"] .pill-state::before { content: ""; display: inline-block; width: .55em; height: .55em;
+  margin-right: .4em; border-radius: 50%; background: var(--white); vertical-align: .05em; animation: rec 1s steps(2) infinite; }
+@keyframes rec { 50% { opacity: .2; } }
+@media (prefers-reduced-motion: reduce) { .call[data-phase="listening"] .pill-state::before { animation: none; } }
+.call[data-mic="blocked"] .pill-state { background: var(--bubble); }
 .call[data-phase="thinking"] .pill-state { background: var(--yellow); }
 .call[data-phase="speaking"] .pill-state { background: var(--ink); color: var(--white); }
 
@@ -61,10 +70,10 @@ body { font-family: var(--body); color: var(--ink); padding: 2px 8px 10px 2px; }
   border-radius: 14px; font-size: .95rem; line-height: 1.4; overflow-wrap: anywhere; }
 .caption-you { background: var(--bubble); border: 2px solid var(--ink); }
 .caption-bot { background: var(--white); border: 2px solid var(--red); }
-.placeholder { color: #6b6b6b; font-style: italic; }
+.placeholder { color: var(--muted); font-style: italic; }
 .w { transition: opacity .12s linear; }
 .w.later { opacity: .2; }
-.hint { margin: 6px 0 0; font-size: .78rem; color: var(--muted); text-align: center; max-width: 380px; }
+.hint { margin: 6px 0 0; font-size: .85rem; color: var(--muted); text-align: center; max-width: 380px; }
 
 .dots { display: inline-flex; gap: 6px; align-items: center; height: 1.4em; }
 .dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--ink); animation: dot 1.2s ease-in-out infinite; }
@@ -89,7 +98,7 @@ body { font-family: var(--body); color: var(--ink); padding: 2px 8px 10px 2px; }
 .status { margin: 2px 0 0; min-height: 1.2em; font-size: .88rem; font-weight: 600; text-align: center; color: var(--ink); }
 .status.warn { background: var(--bubble); border: 2px solid var(--ink); border-radius: 14px; padding: .4rem .75rem; }
 .status:empty { display: none; }
-.consent { margin: 2px 0 0; font-size: .76rem; color: var(--muted); text-align: center; }
+.consent { margin: 2px 0 0; font-size: .82rem; color: var(--muted); text-align: center; }
 
 /* ---------- narrow screens: stack the sides, the line turns horizontal ---------- */
 @media (max-width: 560px) {

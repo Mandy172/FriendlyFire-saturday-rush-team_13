@@ -9,9 +9,9 @@ from urllib.parse import unquote
 
 from PIL import Image
 
+import squad_story as story
 from tests import _env  # noqa: F401  (temp database, quiet logs)
 from tests._env import CUSTOMER, PHONE
-import squad_story as story
 
 RESORT = {a["id"]: a["price_per_person_inr"] for a in story.resort()["activities"]}
 SONGS = story.songs()["buckets"]
@@ -85,7 +85,7 @@ class Songs(unittest.TestCase):
         for name in ("A", "Raft Rats", "Squad 7", "Your squad"):
             for ids in (("rafting",), ("zipline",), ("camping",), ("rafting", "zipline")):
                 songs = [story.pick_anthem(plan(ids), name, shuffle=n) for n in range(15)]
-                for a, b in zip(songs, songs[1:]):
+                for a, b in zip(songs, songs[1:], strict=False):
                     self.assertNotEqual(a, b)
                 self.assertEqual(len({(s["title"], s["artist"]) for s in songs[:6]}), 6)  # all 6 before a repeat
 
@@ -109,7 +109,7 @@ class StoryHtml(unittest.TestCase):
         for page in pages:
             self.assertIn("Made by Team Friendly Fire", page)
         titles = ("Your squad", "Your #1 pick", "The numbers", "Your vibe", "Your squad anthem", "Share it")
-        for page, title in zip(pages, titles):
+        for page, title in zip(pages, titles, strict=False):
             self.assertIn(html.escape(title), page)
 
     def test_no_external_images(self):
@@ -203,15 +203,13 @@ class SquadCard(unittest.TestCase):
             self.assertIn(s, texts)
 
     def test_missing_fonts_fall_back_and_log_filename(self):
-        import contextlib
         empty = Path(tempfile.mkdtemp(prefix="nofonts-"))
         story._FONTS_LOGGED.clear()
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        with self.assertLogs("pawna.story", level="WARNING") as logged:  # the structured log (logs.py)
             png = story.render_card(plan(), "Raft Rats", font_dir=empty)
         self.assertEqual(Image.open(io.BytesIO(png)).size, (1080, 1920))
-        self.assertIn("Poppins-Bold.ttf", err.getvalue())
-        self.assertIn("Poppins-Medium.ttf", err.getvalue())
+        self.assertIn("Poppins-Bold.ttf", "\n".join(logged.output))
+        self.assertIn("Poppins-Medium.ttf", "\n".join(logged.output))
 
 
 class Privacy(unittest.TestCase):

@@ -6,7 +6,9 @@ from chat_logic import DATA
 
 OPERATOR = DATA["operator"]
 
-st.set_page_config(page_title=OPERATOR["name"], page_icon="🏕️")
+# Page title and favicon (assets/favicon.png, drawn in the design-system colours).
+PAGE_TITLE = f"{OPERATOR['name']} · Enquiry desk"
+st.set_page_config(page_title=PAGE_TITLE, page_icon="assets/favicon.png", layout="centered")
 
 login_page = st.Page("pages/login.py", title="Login", icon="🔑")
 chat_page = st.Page("pages/chat.py", title="Chat", icon="💬")

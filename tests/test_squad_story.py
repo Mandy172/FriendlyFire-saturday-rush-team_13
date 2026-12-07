@@ -9,9 +9,9 @@ from urllib.parse import unquote
 
 from PIL import Image
 
+import squad_story as story
 from tests import _env
 from tests._env import CUSTOMER, PHONE, chat, db, history
-import squad_story as story
 
 RESORT = story.resort()
 PRICE = {a["id"]: a["price_per_person_inr"] for a in RESORT["activities"]}
@@ -60,7 +60,7 @@ class Slides(unittest.TestCase):
     def test_slide_titles(self):
         slides = story.build_slides(sample_plan(), photo_dir=EMPTY)
         for c, title in zip(slides, ("Your squad's trip, in 5 slides", "Your #1 pick", "The numbers", "Your vibe",
-                                     "Ready when you are")):
+                                     "Ready when you are"), strict=False):
             self.assertIn(title, c.texts)
         last = slides[4].texts
         for s in ("Pawna Lake Adventures (concept)", "Not booked yet. The owner confirms.", "Made-up demo data"):

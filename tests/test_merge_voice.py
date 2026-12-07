@@ -2,9 +2,9 @@
 and the voice reply is still delivered when the tone selector reruns. Mocked model; no audio or network."""
 import unittest
 
+import voice
 from tests import _env
 from tests._env import CUSTOMER, PHONE, chat, db
-import voice
 
 
 def voice_state(prompt, rec_id="rec-1"):
