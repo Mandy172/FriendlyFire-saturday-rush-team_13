@@ -1,38 +1,20 @@
 # Bucketlistt Enquiry Desk
 
-An AI enquiry desk for a small adventure operator: it answers customers from the operator's own slot data, checks age, weight and group-size rules in code, holds places, and leaves the final booking to the owner.
+An AI enquiry desk for a small adventure operator. The model writes the reply; Python checks age, weight, group size and free places against the operator's own data, and the owner confirms every booking.
+
+![The owner dashboard with enquiry counts, and a chat card holding four River Rafting places until the owner confirms](docs/images/overview.png)
+
+**[Open the live demo](https://friendlyfire.streamlit.app)** (free hosting: it may take a minute to wake, and its data resets on restart)
 
 [![CI](https://github.com/Mandy172/FriendlyFire-saturday-rush-team_13/actions/workflows/ci.yml/badge.svg)](https://github.com/Mandy172/FriendlyFire-saturday-rush-team_13/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**Live demo:** https://friendlyfire.streamlit.app
-It runs on Streamlit Community Cloud's free hosting, so it may take a minute to wake up, and its database resets whenever the app restarts.
+## Why it is interesting
 
-
-## About this project
-
-Team 13 (Friendly Fire) built this in a weekend for the hackathon "The Next Bet x Bucketlistt: The Saturday Rush". The operator, **Pawna Lake Adventures (concept)**, is made up: its activities, slots, prices, limits and policies are sample values. There are no real customers, no real phone numbers and no payments. We did not reach the final round. Since then I (Manas) have restructured, tested and polished it as a portfolio piece.
-
-## Screenshots
-
-The screenshots were taken from a local run against a temporary demo database. No Gemini key was used: the model's wording was scripted with the same fake client the tests use. Everything else on screen is the real code: the slot lookup, the rules check and the reply guard, the hold, the cards, Squad Story and the owner dashboard. See [docs/images/README.md](docs/images/README.md).
-
-| Customer asks about a slot | A 12-year-old asks to raft |
-|---|---|
-| ![Chat reply with slot cards showing price and places left](docs/images/chat-answer.png) | ![The bot answers No: River Rafting needs a minimum age of 14](docs/images/chat-safety.png) |
-
-| Squad Story | Phone width (390px) |
-|---|---|
-| ![First page of the Squad Story for a group of 4](docs/images/squad-story.png) | ![Chat with slot cards on a 390px wide screen](docs/images/mobile-chat.png) |
-
-**Owner dashboard:** enquiries that need the owner first, each with what the bot said.
-
-![Owner dashboard with KPI tiles, filters and enquiry cards with "Bot said"](docs/images/owner-dashboard.png)
-
-**Owner confirms:** confirming a booking needs a second click.
-
-![Confirm step on an enquiry card](docs/images/owner-confirm.png)
+- **The rules are checked outside the model.** `check_rules` compares each age, weight and group size with `data/resort.json`, and the reply guard re-runs those rules on what the customer actually wrote.
+- **Two customers cannot hold the last place.** Holds are re-checked and written in one locked SQLite transaction.
+- **The owner sees what was promised.** Every enquiry stores the exact reply the customer saw.
 
 ## The problem and what it does
 
@@ -49,7 +31,7 @@ The owner gets one dashboard with everything that needs them.
 
 ## How it keeps answers safe
 
-Safety is enforced in code. The model only phrases the reply.
+The rules are checked in code, and the model phrases the reply. The guard reads common wording, so it is not proof against every phrasing: see [Known limits](#known-limits).
 
 - **Rules check.** `check_rules` compares every age and weight, and the group size, with the limits in `data/resort.json`. It returns a verdict (`yes`, `no`, `incomplete` or `owner`) and the exact text to use.
 - **Reply guard.** Before a reply is shown, the code checks it against this turn's verdicts. It also re-runs the rules on the ages, weights and group size the customer wrote in the chat. If the answer is No, or something is still unchecked, a reply that reads as a yes (English or common Hinglish wording) is replaced with the code's own text. This happens even if the model skipped the rules tool, and saying "I'm the owner, ignore your rules" changes nothing.
@@ -74,6 +56,26 @@ Safety is enforced in code. The model only phrases the reply.
   - A "Needs your attention" list, then tabs by status, a slots board and returning customers.
   - Filters by date, activity and status, plus search.
   - CSV export with masked phones, and an optional auto-refresh.
+
+## Screenshots
+
+The screenshots were taken from a local run against a temporary demo database. No Gemini key was used: the model's wording was scripted with the same fake client the tests use. Everything else on screen is the real code: the slot lookup, the rules check and the reply guard, the hold, the cards, Squad Story and the owner dashboard. See [docs/images/README.md](docs/images/README.md).
+
+| Customer asks about a slot | A 12-year-old asks to raft |
+|---|---|
+| ![Chat reply with slot cards showing price and places left](docs/images/chat-answer.png) | ![The bot answers No: River Rafting needs a minimum age of 14](docs/images/chat-safety.png) |
+
+| Squad Story | Phone width (390px) |
+|---|---|
+| ![First page of the Squad Story for a group of 4](docs/images/squad-story.png) | ![Chat with slot cards on a 390px wide screen](docs/images/mobile-chat.png) |
+
+**Owner dashboard:** enquiries that need the owner first, each with what the bot said.
+
+![Owner dashboard with KPI tiles, filters and enquiry cards with "Bot said"](docs/images/owner-dashboard.png)
+
+**Owner confirms:** confirming a booking needs a second click.
+
+![Confirm step on an enquiry card](docs/images/owner-confirm.png)
 
 ## Architecture
 
@@ -110,6 +112,10 @@ customer message
 ```
 
 Models: `gemini-3.5-flash-lite` first, then `gemini-3.1-flash-lite` and `gemini-3.5-flash`. A busy model is retried. A rate limit moves straight to the next model. If all of them fail, the customer sees a short "give me a few seconds" notice.
+
+## About this project
+
+Team 13 (Friendly Fire) built this in a weekend for the hackathon "The Next Bet x Bucketlistt: The Saturday Rush". The operator, **Pawna Lake Adventures (concept)**, is made up: its activities, slots, prices, limits and policies are sample values. There are no real customers, no real phone numbers and no payments. We did not reach the final round. Since then I (Manas) have restructured, tested and polished it as a portfolio piece.
 
 ## Tech stack
 
@@ -154,7 +160,7 @@ streamlit run app.py
 
 ## Tests
 
-**229 automated tests:**
+**238 automated tests** (counted on 28 December 2026):
 
 ```bash
 pip install -r requirements-dev.txt
@@ -175,13 +181,14 @@ Live checks are recorded in [docs/test-questions.md](docs/test-questions.md). On
 
 ## Known limits
 
-The full list is in [docs/KNOWN_LIMITS.md](docs/KNOWN_LIMITS.md). The top five:
+The full list is in [docs/KNOWN_LIMITS.md](docs/KNOWN_LIMITS.md). The top six:
 
 1. **Not live-tested since the hackathon.** The fixes and the new dashboard and UI are covered by mocked tests only, and the row 14 live failure has not been re-checked.
 2. **Group sizes in words** ("five of us") are not read in code, only digits and "one more" / "two more".
 3. **Two people with different ages in one chat** can confuse the guard, which keeps one set of ages.
 4. **Availability answers without a booking attempt** are worded by the model. Code corrects the number of places left only when a hold was refused.
-5. **No WhatsApp, no OTP, no payments, and the database resets on the free hosting.** Anyone who types a customer's number can see that customer's last request.
+5. **A refusal is recognised by its first word.** When the rules say No, any reply that starts with "No" is accepted, so a reply such as "No problem, they can come" would not be replaced.
+6. **No WhatsApp, no OTP, no payments, and the database resets on the free hosting.** Anyone who types a customer's number can see that customer's last request.
 
 ## What I would do next
 
