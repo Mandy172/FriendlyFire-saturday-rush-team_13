@@ -9,6 +9,7 @@ Taken on 7 December 2026 in headless Chrome, from the app running locally (`stre
 
 | File | What it shows | Width |
 |---|---|---|
+| `overview.png` | The owner dashboard and a held booking, composed from two captures taken on 28 December 2026 with the same setup | 1600 |
 | `chat-answer.png` | "Rafting on Saturday for 4?" answered with slot cards (price, places left, full slots) | 1280 (cropped) |
 | `chat-safety.png` | "Can my 12 year old do rafting?" answered No (minimum age 14) | 1280 (cropped) |
 | `squad-story.png` | First page of the Squad Story after 4 places were held | 1280 (cropped) |
