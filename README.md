@@ -1,4 +1,4 @@
-# Bucketlistt Enquiry Desk
+# Adventure Booking Bot
 
 An AI enquiry desk for a small adventure operator. The model writes the reply; Python checks age, weight, group size and free places against the operator's own data, and the owner confirms every booking.
 
@@ -6,7 +6,7 @@ An AI enquiry desk for a small adventure operator. The model writes the reply; P
 
 **[Open the live demo](https://friendlyfire.streamlit.app)** (free hosting: it may take a minute to wake, and its data resets on restart)
 
-[![CI](https://github.com/Mandy172/FriendlyFire-saturday-rush-team_13/actions/workflows/ci.yml/badge.svg)](https://github.com/Mandy172/FriendlyFire-saturday-rush-team_13/actions/workflows/ci.yml)
+[![CI](https://github.com/Mandy172/adventure-booking-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/Mandy172/adventure-booking-bot/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -131,8 +131,8 @@ Team 13 (Friendly Fire) built this in a weekend for the hackathon "The Next Bet 
 Python 3.12 (CI uses 3.12).
 
 ```bash
-git clone https://github.com/Mandy172/FriendlyFire-saturday-rush-team_13
-cd FriendlyFire-saturday-rush-team_13
+git clone https://github.com/Mandy172/adventure-booking-bot
+cd adventure-booking-bot
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
