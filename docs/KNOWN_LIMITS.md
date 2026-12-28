@@ -24,6 +24,7 @@ Only what is still open. Each fix below is covered by mocked tests only and **ha
 - **Group sizes in words.** "five of us", "a group of twelve" and "we'll be three" are not read in code. Only digits are, plus the small "one more" / "two more" additions. The model still passes a size to the tools, but the guard's own check does not see it.
 - **Two people with different ages in one chat.** The guard keeps one set of ages, so it could apply the wrong one.
 - **Unusual phrasing.** Ages, weights and approval wording are recognised from common phrasings. A very unusual phrasing could get past the guard.
+- **Refusals are recognised by their first word.** When the rules say No, `guard_reply` accepts any reply that starts with "No", so "No problem, they can come" would not be replaced.
 - **Approval words.** The guard knows English and common Hinglish approval words only.
 - **Availability without a booking attempt.** The places-left answer is enforced in code only when `save_enquiry` refused for capacity. If the model only looks up slots (`check_slots`) and then describes availability wrongly, nothing in code corrects it.
 - **Row 14 live failure.** The live full-slot test failed on 6 Dec 2026. The exact live reply and cause were not recorded, so it is not confirmed that the capacity fix covers what happened live.
